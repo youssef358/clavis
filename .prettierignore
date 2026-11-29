@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.next/
+drizzle/
+pnpm-lock.yaml
+.claude/
+next-env.d.ts
+# Workflow histories exactly as Temporal's historyToJSON writes them (the replay guard).
+apps/api-service/test/fixtures/histories/

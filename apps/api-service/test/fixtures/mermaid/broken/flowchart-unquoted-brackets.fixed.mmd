@@ -1,0 +1,4 @@
+flowchart LR
+  Load["Load pages[] from the store"] --> Sort[Sort by position]
+  Sort --> Join[Join into llms-full.txt]
+  Join --> Save[Save the artifact]

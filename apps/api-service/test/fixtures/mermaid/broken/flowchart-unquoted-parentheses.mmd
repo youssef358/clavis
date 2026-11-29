@@ -1,0 +1,5 @@
+flowchart TD
+  Browser[Web app] --> API[HTTP API (Hono)]
+  API --> Queue[Task queue (Temporal)]
+  Queue --> Worker[Generation worker]
+  Worker --> DB[(Postgres)]

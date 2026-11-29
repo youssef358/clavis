@@ -1,0 +1,7 @@
+classDiagram
+  class Repository<T> {
+    +findById(id) T
+    +save(entity) void
+  }
+  class PageRepository
+  Repository<Page> <|-- PageRepository

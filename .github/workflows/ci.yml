@@ -1,0 +1,244 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+# Every job only reads the repository: a pull request from a fork gets no write token.
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgres://app_user:app_user@localhost:5432/clavis
+      DATABASE_URL_MIGRATIONS: postgres://postgres:postgres@localhost:5432/clavis
+      DATABASE_URL_TEST: postgres://app_user:app_user@localhost:5432/clavis_test
+      DATABASE_URL_TEST_MIGRATIONS: postgres://postgres:postgres@localhost:5432/clavis_test
+      TEMPORAL_ADDRESS: localhost:7233
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Bootstrap roles and databases
+        run: psql "postgres://postgres:postgres@localhost:5432/postgres" -f infra/postgres-init/01-init.sql
+
+      - name: Apply migrations to the app database
+        run: pnpm --filter @clavis/api-service db:migrate
+
+      - run: pnpm format:check
+
+      - run: pnpm lint
+
+      - run: pnpm typecheck
+
+      - run: pnpm test
+
+      # The web-app's tests are Vitest plus a production build, which type-checks every route
+      # and fails on an import Turbopack cannot resolve.
+      - name: Build the web-app
+        run: pnpm --filter @clavis/web-app build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          # Fixed into the chat rewrite at `next build`: the stub chat service of the next step.
+          CHAT_INTERNAL_URL: http://127.0.0.1:3902
+
+      # Next's rewrite proxy must stream the chat service's answers. `next start` on
+      # the build above, in front of a stub chat service: events arrive as they are sent, and a
+      # 75-second stream outlives the 60 s proxy timeout. About 80 s.
+      - name: Check that Next's proxy streams
+        run: pnpm --filter @clavis/web-app run check:stream-proxy
+        timeout-minutes: 5
+
+  browser:
+    # The web-app in a real browser: Playwright's Chromium against `next build` and `next start`,
+    # in front of a stub api-service and a stub chat service (apps/web-app/test/browser). No
+    # database, no .env, no api-service and no chat service; only the build reaches the network,
+    # for the fonts on Google Fonts.
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Read Playwright's version
+        id: playwright
+        working-directory: apps/web-app
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Chromium and the libraries it needs
+        run: pnpm --filter @clavis/web-app exec playwright install --with-deps chromium
+
+      # Next fixes its rewrites at `next build`: the build must point at the stub services
+      # test/browser/ports.ts names.
+      - name: Build the web-app for the stub services
+        run: pnpm --filter @clavis/web-app build
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+          API_INTERNAL_URL: http://127.0.0.1:3901
+          CHAT_INTERNAL_URL: http://127.0.0.1:3902
+
+      - name: Run the browser tests
+        run: pnpm --filter @clavis/web-app test:browser
+        timeout-minutes: 10
+
+      # Screenshots of every page in every project, for review, and the HTML report.
+      - name: Upload the screenshots and the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-screenshots
+          path: apps/web-app/.cache/browser/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+  images:
+    # The containers: the api-service image installs its dependencies inside Linux, passes
+    # its smoke as compose runs the worker, and the compose file parses. No database, no
+    # credentials, no .env.
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the api-service image
+        run: docker build -f apps/api-service/Dockerfile -t clavis/api-service:ci .
+
+      - name: Smoke-test the api-service image
+        # Read-only, /tmp on tmpfs and the repo cache on a fresh named volume, as the
+        # worker runs in compose.
+        run: >-
+          docker run --rm --read-only --tmpfs /tmp
+          --mount type=volume,source=clavis-smoke-cache,target=/repo-cache
+          clavis/api-service:ci node --import tsx scripts/container-smoke.ts
+
+      - name: Check the compose file
+        # Without the app profile, `docker compose up` starts only Postgres and Temporal.
+        run: |
+          docker compose --profile app config -q
+          test "$(docker compose config --services | sort | paste -sd ' ')" = "postgres temporal"
+          test "$(docker compose --profile app config --services | sort | paste -sd ' ')" = \
+            "api chat migrate postgres temporal web worker"
+
+      - name: Check that no container holds a secret its process does not read
+        # env_file hands every api-service container the whole .env; `environment` overrides it.
+        # Here there is no .env, so each value is the compose file's own. The check prints a
+        # service and a variable name, never a value.
+        run: |
+          # The script's template literals are JavaScript's, in single quotes on purpose.
+          # shellcheck disable=SC2016
+          docker compose --profile app config --format json | node -e '
+            let json = "";
+            process.stdin.on("data", (chunk) => (json += chunk));
+            process.stdin.on("end", () => {
+              let services;
+              try {
+                services = JSON.parse(json).services;
+              } catch {
+                console.error("docker compose config did not print the resolved file as JSON");
+                process.exit(1);
+              }
+              const blanked = [
+                ["api", "PLATFORM_LLM_API_KEY"],
+                ["api", "BEDROCK_API_KEY"],
+                ["chat", "GITHUB_CLIENT_SECRET"],
+              ];
+              const kept = blanked.filter(([service, name]) => services[service]?.environment?.[name] !== "");
+              for (const [service, name] of kept) {
+                console.error(`${service} keeps ${name}: set it to "" in docker-compose.yml`);
+              }
+              process.exit(kept.length > 0 ? 1 : 0);
+            });
+          '
+
+      - name: Check the production compose file
+        # With the env templates and stand-in values: both files parse together, only Caddy
+        # publishes ports to the world (Temporal on the loopback only), and every service logs to
+        # CloudWatch. It prints service names, never a value.
+        working-directory: deploy
+        env:
+          CLAVIS_REGISTRY: registry.example
+          CLAVIS_IMAGE_TAG: ci
+          CLAVIS_DOMAIN: clavis.wiki
+        run: |
+          for name in postgres migrate api worker chat web; do
+            cp "env/$name.env.example" "env/$name.env"
+          done
+          docker compose -f compose.yml -f compose.aws.yml config -q
+          # shellcheck disable=SC2016
+          docker compose -f compose.yml -f compose.aws.yml config --format json | node -e '
+            let json = "";
+            process.stdin.on("data", (chunk) => (json += chunk));
+            process.stdin.on("end", () => {
+              const services = JSON.parse(json).services;
+              const problems = [];
+              for (const [name, service] of Object.entries(services)) {
+                for (const port of service.ports ?? []) {
+                  const open = name === "caddy" || (name === "temporal" && port.host_ip === "127.0.0.1");
+                  if (!open) problems.push(`${name} publishes port ${port.target}`);
+                }
+                if (service.logging?.driver !== "awslogs") problems.push(`${name} does not log to CloudWatch`);
+              }
+              for (const problem of problems) console.error(problem);
+              process.exit(problems.length > 0 ? 1 : 0);
+            });
+          '
+
+      - name: Build the web-app image
+        # The rewrites are fixed at `next build`: the image's defaults target compose's api and
+        # chat services. The build downloads the Geist font, so it needs the network.
+        run: docker build -f apps/web-app/Dockerfile -t clavis/web-app:ci .
+
+      - name: Probe the web-app image
+        # Read-only with /tmp on tmpfs, as compose runs it. /healthz never calls the api, so
+        # none runs here; curl retries while the server starts.
+        run: |
+          docker run -d --name clavis-web --read-only --tmpfs /tmp -p 3000:3000 clavis/web-app:ci
+          test "$(curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/healthz)" = "ok"
+          test "$(docker exec clavis-web id -u)" = "10001"
+          docker exec clavis-web grep -q 'http://api:3001/api/' .next/routes-manifest.json
+          docker exec clavis-web grep -q 'http://chat:3002/api/' .next/routes-manifest.json
+
+      - name: Show the web-app container's log
+        if: failure()
+        run: docker logs clavis-web || true

@@ -1,0 +1,6 @@
+flowchart LR
+  start([Request]) --> auth{Signed in?}
+  auth -->|yes| handler[Handle the request]
+  auth -->|no| reject[Return 401]
+  handler --> end
+  reject --> end

@@ -1,0 +1,8 @@
+sequenceDiagram
+  participant U as User
+  participant API
+  participant W as Worker
+  U->>API: POST /orgs/acme/repos
+  API => W: start generateWiki
+  W -->|done| API
+  API-->>U: 202 Accepted

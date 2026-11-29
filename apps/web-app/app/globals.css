@@ -1,0 +1,501 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/*
+ * Dark styles apply inside `.dark` (the theme script puts it on <html>) and not inside `.light`,
+ * so a surface can show one mode inside the other (the specimen page does).
+ */
+@custom-variant dark (&:where(.dark, .dark *):not(:where(.light, .light *)));
+
+/*
+ * The state variants the shadcn/ui components here use, copied from shadcn 4.23.0's
+ * tailwind.css: `shadcn init` imports that file, which makes the whole shadcn CLI a
+ * dependency of the app. Radix marks state as data-state="open", data-disabled="",
+ * data-orientation="horizontal"; these variants match those and the bare forms.
+ * A component added later that uses another variant (data-checked, data-active, ...)
+ * needs its block from that file too.
+ */
+@custom-variant data-open {
+  &:where([data-state="open"]),
+  &:where([data-open]:not([data-open="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-closed {
+  &:where([data-state="closed"]),
+  &:where([data-closed]:not([data-closed="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-disabled {
+  &:where([data-disabled="true"]),
+  &:where([data-disabled]:not([data-disabled="false"])) {
+    @slot;
+  }
+}
+
+@custom-variant data-horizontal {
+  &:where([data-orientation="horizontal"]) {
+    @slot;
+  }
+}
+
+@custom-variant data-vertical {
+  &:where([data-orientation="vertical"]) {
+    @slot;
+  }
+}
+
+/*
+ * The brand's tokens as Tailwind utilities. Colours, fonts and shadows are `inline`: each
+ * utility reads the custom property, so it follows the mode it is drawn in.
+ */
+@theme inline {
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-heading: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-instrument-serif), ui-serif, Georgia, serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-link: var(--link);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-overlay: var(--overlay);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+  --shadow-xs: 0 1px 1px var(--shadow-color);
+  --shadow-sm: 0 1px 2px var(--shadow-color), 0 1px 1px var(--shadow-color);
+  --shadow-md: 0 4px 12px -2px var(--shadow-color), 0 2px 4px -2px var(--shadow-color);
+  --shadow-lg: 0 12px 32px -8px var(--shadow-color), 0 4px 8px -4px var(--shadow-color);
+}
+
+/* Sizes and motion that do not change with the mode. */
+@theme {
+  --text-display: 3.5rem;
+  --text-display--line-height: 1.02;
+  --text-display--letter-spacing: -0.01em;
+  --container-measure: 42rem;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+  /* What a transition that names no duration or easing of its own takes (transition-colors…). */
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-standard);
+}
+
+/*
+ * The Clavis palette: near-white, neutral surfaces, ink text, an oxblood accent and mark, a deep
+ * teal secondary; the warmth is in the oxblood alone.
+ * test/brand-contrast.test.ts reads these two rules and proves every pair the components draw
+ * (lib/brand/tokens.ts) meets WCAG 2.2 AA in both modes; lib/brand/identity.ts mirrors the
+ * few that must also exist as hex.
+ */
+:root,
+.light {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.255 0.027 272);
+  --card: oklch(0.986 0.002 68);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.986 0.002 68);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.414 0.134 31.3);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.954 0.016 200);
+  --secondary-foreground: oklch(0.37 0.05 205);
+  --muted: oklch(0.966 0.002 68);
+  --muted-foreground: oklch(0.48 0.012 270);
+  --accent: oklch(0.955 0.003 68);
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.545 0.2 27);
+  --success: oklch(0.5 0.1 155);
+  --code-keyword: oklch(0.46 0.13 320);
+  --code-string: oklch(0.47 0.1 150);
+  --code-comment: var(--muted-foreground);
+  --code-number: oklch(0.5 0.1 65);
+  --code-title: oklch(0.46 0.12 260);
+  --link: oklch(0.448 0.051 205);
+  --border: oklch(0.922 0.003 68);
+  --input: oklch(0.64 0.006 68);
+  --ring: oklch(0.448 0.051 205);
+  --overlay: oklch(0.255 0.027 272 / 0.32);
+  --chart-1: oklch(0.414 0.134 31.3);
+  --chart-2: oklch(0.448 0.051 205);
+  --chart-3: oklch(0.66 0.11 75);
+  --chart-4: oklch(0.55 0.03 270);
+  --chart-5: oklch(0.62 0.07 145);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+  --shadow-color: oklch(0.255 0.027 272 / 0.08);
+  --radius: 0.375rem;
+  --duration-fast: 120ms;
+  --duration-base: 200ms;
+  --duration-slow: 320ms;
+  color-scheme: light;
+}
+
+.dark {
+  --background: oklch(0.17 0.012 272);
+  --foreground: oklch(0.965 0.003 68);
+  --card: oklch(0.205 0.013 272);
+  --card-foreground: var(--foreground);
+  --popover: oklch(0.225 0.014 272);
+  --popover-foreground: var(--foreground);
+  --primary: oklch(0.753 0.093 36);
+  --primary-foreground: oklch(0.17 0.012 272);
+  --secondary: oklch(0.29 0.035 205);
+  --secondary-foreground: oklch(0.88 0.03 200);
+  --muted: oklch(0.245 0.012 272);
+  --muted-foreground: oklch(0.72 0.01 270);
+  --accent: oklch(0.27 0.013 272);
+  --accent-foreground: var(--foreground);
+  --destructive: oklch(0.7 0.17 25);
+  --success: oklch(0.74 0.12 155);
+  --code-keyword: oklch(0.78 0.1 320);
+  --code-string: oklch(0.79 0.11 150);
+  --code-comment: var(--muted-foreground);
+  --code-number: oklch(0.81 0.1 75);
+  --code-title: oklch(0.78 0.09 260);
+  --link: oklch(0.76 0.07 200);
+  --border: oklch(0.29 0.01 272);
+  --input: oklch(0.53 0.012 272);
+  --ring: oklch(0.76 0.07 200);
+  --overlay: oklch(0.1 0.01 272 / 0.6);
+  --chart-1: oklch(0.753 0.093 36);
+  --chart-2: oklch(0.76 0.07 200);
+  --chart-3: oklch(0.8 0.11 80);
+  --chart-4: oklch(0.7 0.03 270);
+  --chart-5: oklch(0.76 0.08 145);
+  --sidebar: var(--card);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--accent);
+  --sidebar-accent-foreground: var(--accent-foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--ring);
+  --shadow-color: oklch(0.05 0.01 272 / 0.5);
+  color-scheme: dark;
+}
+
+/*
+ * The Organization's header: its row and the rule under it. The header takes its height from
+ * here, and a full-height pane (the chat) subtracts it from the window. A size, the same in both
+ * modes, in a `:root` rule of its own: in the light rule, parseTokenBlocks would read it as a
+ * light-only token, one more for test/brand-contrast.test.ts's NOT_PER_MODE to excuse.
+ */
+:root {
+  --org-header-height: calc(3.5rem + 1px);
+}
+
+/*
+ * The window scrolls an Organization's page, and a wiki page's question box is docked over the
+ * foot of the article. The scroll padding keeps a link that takes the keyboard focus clear of
+ * the dock: the browser scrolls it above the dock instead of leaving it covered. Below 768 px
+ * the box is one line, until it holds a question (two rows and the chip): then it needs as much
+ * room as the wider box does.
+ */
+html:has([data-slot="ask-dock"]) {
+  scroll-padding-bottom: 5.5rem;
+}
+
+html:has([data-slot="ask-dock"] [data-open="true"]) {
+  scroll-padding-bottom: 9rem;
+}
+
+@media (min-width: 48rem) {
+  html:has([data-slot="ask-dock"]) {
+    scroll-padding-bottom: 9rem;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring;
+  }
+  html {
+    @apply font-sans;
+  }
+  body {
+    @apply bg-background text-foreground antialiased;
+  }
+  /*
+   * A page's title is set in the display serif, which has one weight: font-synthesis keeps a
+   * browser from faking a bold one when a class asks for it. Every smaller heading is the sans.
+   */
+  h1 {
+    @apply font-display font-normal tracking-[-0.01em] text-balance;
+    font-synthesis: none;
+  }
+  h2,
+  h3 {
+    @apply text-balance;
+  }
+  /* A focus indicator for anything a component does not style itself: the ring, 2 px, offset. */
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  ::selection {
+    background-color: color-mix(in oklch, var(--primary) 22%, transparent);
+  }
+}
+
+/*
+ * Motion is decoration: a reader who asks for less gets no animation (the sheet's slide, the
+ * menus' zoom, the spinner). Transitions are left alone: they only fade colours here, and
+ * shortening every element's transition makes mermaid 12.1 lay a diagram out several times too
+ * wide (test/browser/pages.spec.ts checks a diagram's width under reduced motion).
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/*
+ * Generated wiki pages (components/wiki/markdown.tsx). react-markdown renders bare
+ * elements, so they are styled here, by element. :where() keeps every rule at the
+ * wrapper's specificity, so a utility class on an element still wins.
+ */
+@layer components {
+  .wiki-prose {
+    @apply leading-7;
+  }
+  .wiki-prose :where(h1, h2, h3, h4, h5, h6) {
+    @apply mt-10 mb-3 font-semibold;
+  }
+  .wiki-prose :where(h1) {
+    @apply text-[2.5rem] leading-tight font-normal;
+  }
+  .wiki-prose :where(h2) {
+    @apply border-b pb-1.5 text-2xl leading-snug;
+  }
+  .wiki-prose :where(h3) {
+    @apply text-xl leading-snug;
+  }
+  .wiki-prose :where(h4) {
+    @apply text-base;
+  }
+  .wiki-prose :where(p, ul, ol, blockquote, table, pre) {
+    @apply my-4;
+  }
+  .wiki-prose :where(ul) {
+    @apply list-disc pl-6;
+  }
+  .wiki-prose :where(ol) {
+    @apply list-decimal pl-6;
+  }
+  .wiki-prose :where(li + li) {
+    @apply mt-1;
+  }
+  .wiki-prose :where(li::marker) {
+    @apply text-muted-foreground;
+  }
+  .wiki-prose :where(.contains-task-list) {
+    @apply list-none pl-0;
+  }
+  .wiki-prose :where(.task-list-item input) {
+    @apply mr-2 align-middle;
+  }
+  .wiki-prose :where(a[href]) {
+    @apply font-medium text-link underline decoration-link/40 underline-offset-4 hover:decoration-link;
+  }
+  .wiki-prose :where(blockquote) {
+    @apply border-l-2 border-primary pl-4 text-muted-foreground;
+  }
+  .wiki-prose :where(hr) {
+    @apply my-10;
+  }
+  .wiki-prose :where(table) {
+    @apply block max-w-full overflow-x-auto border-collapse text-sm;
+  }
+  .wiki-prose :where(th, td) {
+    @apply border px-3 py-2 text-left;
+  }
+  .wiki-prose :where(th) {
+    @apply bg-muted font-semibold;
+  }
+  .wiki-prose :where(pre) {
+    @apply overflow-x-auto rounded-md border bg-muted p-4 font-mono text-sm leading-6;
+  }
+  .wiki-prose :where(:not(pre) > code) {
+    @apply rounded-sm bg-muted px-1 py-0.5 font-mono text-[0.875em];
+  }
+  /*
+   * Highlighted code (lib/wiki/highlight.ts): lowlight's classes onto the brand's code tokens,
+   * each 4.5:1 on a code block's surface (lib/brand/tokens.ts). A class not named here (a
+   * variable, a parameter, an operator, punctuation) keeps the text colour. A substitution
+   * (`${b}` in a template string, `$HOME` in a shell string) sits inside its string, so it is set
+   * back to the text colour rather than inheriting the string's.
+   */
+  .wiki-prose :where(.hljs-comment, .hljs-quote) {
+    color: var(--code-comment);
+    font-style: italic;
+  }
+  .wiki-prose :where(.hljs-meta) {
+    color: var(--code-comment);
+  }
+  .wiki-prose
+    :where(
+      .hljs-keyword,
+      .hljs-doctag,
+      .hljs-section,
+      .hljs-name,
+      .hljs-selector-tag,
+      .hljs-deletion,
+      .hljs-variable.language_
+    ) {
+    color: var(--code-keyword);
+  }
+  .wiki-prose
+    :where(.hljs-string, .hljs-regexp, .hljs-char.escape_, .hljs-addition, .hljs-link, .hljs-code) {
+    color: var(--code-string);
+  }
+  .wiki-prose :where(.hljs-subst) {
+    color: var(--foreground);
+  }
+  .wiki-prose
+    :where(
+      .hljs-number,
+      .hljs-literal,
+      .hljs-symbol,
+      .hljs-bullet,
+      .hljs-variable.constant_,
+      .hljs-template-variable,
+      .hljs-selector-attr,
+      .hljs-selector-pseudo
+    ) {
+    color: var(--code-number);
+  }
+  .wiki-prose
+    :where(
+      .hljs-title,
+      .hljs-type,
+      .hljs-built_in,
+      .hljs-attr,
+      .hljs-attribute,
+      .hljs-property,
+      .hljs-selector-id,
+      .hljs-selector-class,
+      .hljs-label
+    ) {
+    color: var(--code-title);
+  }
+  .wiki-prose :where(.hljs-emphasis) {
+    font-style: italic;
+  }
+  .wiki-prose :where(.hljs-strong) {
+    font-weight: 600;
+  }
+  /* GFM footnotes: remark-gfm labels the list for screen readers only. */
+  .wiki-prose :where([data-footnotes]) {
+    @apply mt-10 border-t pt-4 text-sm;
+  }
+  .wiki-prose :where(.sr-only) {
+    @apply sr-only;
+  }
+  .wiki-prose > :where(:first-child) {
+    @apply mt-0;
+  }
+  /*
+   * A wiki page's h2 or h3 with its "#" link (components/wiki/markdown.tsx): the wrapper takes
+   * the heading's spacing, and an h2's rule, so the link sits on the heading's line, after its
+   * text. The link shows on hover and always on keyboard focus.
+   */
+  .wiki-prose :where(.wiki-heading) {
+    @apply mt-10 mb-3 flex items-baseline gap-2;
+  }
+  .wiki-prose :where(.wiki-heading:has(> h2)) {
+    @apply border-b pb-1.5;
+  }
+  .wiki-prose :where(.wiki-heading > h2, .wiki-heading > h3) {
+    @apply m-0 border-0 p-0;
+  }
+  .wiki-prose > :where(.wiki-heading:first-child) {
+    @apply mt-0;
+  }
+  /*
+   * The text under a wiki page's Citations box (rehypeAfterTitle): a heading that opens it
+   * keeps a heading's space above it, as it has under the title.
+   */
+  .wiki-prose-after-title
+    > :where(
+      .wiki-heading:first-child,
+      h1:first-child,
+      h2:first-child,
+      h3:first-child,
+      h4:first-child,
+      h5:first-child,
+      h6:first-child
+    ) {
+    @apply mt-10;
+  }
+  .wiki-prose :where(.wiki-heading-anchor) {
+    @apply rounded-sm px-1 text-base font-normal text-muted-foreground no-underline opacity-0 transition-opacity duration-(--duration-fast) ease-(--ease-standard) hover:text-foreground focus-visible:opacity-100;
+  }
+  .wiki-prose :where(.wiki-heading:hover > .wiki-heading-anchor) {
+    @apply opacity-100;
+  }
+  /*
+   * A chat answer (WikiMarkdown's "chat" variant), whose headings come one level down: set
+   * small and with no rule, so an answer reads as part of the conversation, not as a page. Its
+   * text is the message's 14 px (text-sm), on 24 px lines: the page's 28 px read double-spaced.
+   * Headings and code blocks set their own line height.
+   */
+  .wiki-prose-chat {
+    @apply leading-6;
+  }
+  .wiki-prose-chat :where(h2, h3, h4, h5, h6) {
+    @apply mt-6 mb-2 border-0 pb-0 text-base leading-snug;
+  }
+  .wiki-prose-chat :where(h2) {
+    @apply text-lg;
+  }
+  .wiki-prose-chat > :where(:first-child) {
+    @apply mt-0;
+  }
+}

@@ -1,0 +1,15 @@
+# The build context of apps/api-service/Dockerfile, as an allow-list: BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile in place of the root .dockerignore.
+# Never a .env, a node_modules installed on another OS, .git or .claude's worktrees.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!apps/api-service/package.json
+!apps/api-service/tsconfig.json
+!apps/api-service/drizzle/
+!apps/api-service/scripts/
+!apps/api-service/src/
+!packages/shared/package.json
+!packages/shared/src/

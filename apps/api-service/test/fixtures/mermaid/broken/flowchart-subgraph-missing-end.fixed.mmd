@@ -1,0 +1,7 @@
+flowchart TD
+  subgraph Worker
+    Poll[Poll the task queue] --> Run[Run the activity]
+  end
+  subgraph Storage
+    Run --> DB[(Postgres)]
+  end

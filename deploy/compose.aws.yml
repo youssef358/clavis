@@ -1,0 +1,60 @@
+# Laid over compose.yml on the AWS server: every container's logs go to CloudWatch Logs, one log
+# group per service, /clavis/<service>. The groups are created beforehand with a 14-day retention,
+# so the server's AWS user only writes to them. The Docker daemon signs the calls with that user's
+# credentials, and keeps a local copy, so `docker compose logs` still works. A slow CloudWatch
+# never stalls a container (non-blocking): past the buffer, Docker drops lines instead.
+
+x-awslogs: &awslogs
+  awslogs-region: ${CLAVIS_AWS_REGION:-eu-north-1}
+  mode: non-blocking
+  max-buffer-size: 4m
+
+services:
+  caddy:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/caddy
+  postgres:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/postgres
+  temporal:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/temporal
+  migrate:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/migrate
+  api:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/api
+  worker:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/worker
+  chat:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/chat
+  web:
+    logging:
+      driver: awslogs
+      options:
+        <<: *awslogs
+        awslogs-group: /clavis/web

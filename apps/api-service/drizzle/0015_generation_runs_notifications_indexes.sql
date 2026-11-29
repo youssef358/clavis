@@ -1,0 +1,3 @@
+CREATE INDEX "generation_runs_repo_finished_idx" ON "generation_runs" USING btree ("org_id","repo_id",coalesce("finished_at", "created_at"),"id") WHERE "generation_runs"."status" <> 'running';--> statement-breakpoint
+CREATE INDEX "notifications_member_created_idx" ON "notifications" USING btree ("org_id","user_id","created_at","id");--> statement-breakpoint
+CREATE INDEX "notifications_member_unread_idx" ON "notifications" USING btree ("org_id","user_id","created_at","id") WHERE "notifications"."read_at" IS NULL;

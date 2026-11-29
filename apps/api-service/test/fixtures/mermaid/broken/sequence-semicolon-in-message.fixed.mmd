@@ -1,0 +1,7 @@
+sequenceDiagram
+  participant API
+  participant DB as Postgres
+  API->>DB: BEGIN, then SET LOCAL app.org_id
+  DB-->>API: ok
+  API->>DB: SELECT the pages
+  DB-->>API: rows

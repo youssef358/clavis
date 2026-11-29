@@ -1,0 +1,23 @@
+# The build context of apps/web-app/Dockerfile, as an allow-list: BuildKit reads
+# <Dockerfile>.dockerignore next to the Dockerfile in place of the root .dockerignore.
+# Never a .env, a node_modules installed on another OS, a local .next, the browser tests'
+# .cache, .git or .claude's worktrees. Later lines win, so the web-app's folder is allowed and
+# then trimmed.
+*
+!package.json
+!pnpm-lock.yaml
+!pnpm-workspace.yaml
+!tsconfig.base.json
+!packages/shared/package.json
+!packages/shared/src/
+!apps/web-app/
+apps/web-app/node_modules/
+apps/web-app/.next/
+apps/web-app/.cache/
+apps/web-app/next-env.d.ts
+apps/web-app/test/
+apps/web-app/scripts/
+apps/web-app/vitest.config.ts
+apps/web-app/playwright.config.ts
+apps/web-app/**/.env*
+apps/web-app/Dockerfile*

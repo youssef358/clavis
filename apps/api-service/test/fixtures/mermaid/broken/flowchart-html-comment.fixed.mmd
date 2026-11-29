@@ -1,0 +1,5 @@
+flowchart TD
+  %% The request path, from the browser to the database
+  Client[Web app] --> API[HTTP API]
+  API --> Store[Wiki store]
+  Store --> DB[(Postgres)]

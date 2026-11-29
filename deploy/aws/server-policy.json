@@ -1,0 +1,36 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "WriteTheNightlyDumps",
+      "Effect": "Allow",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::BACKUP_BUCKET/postgres/*"
+    },
+    {
+      "Sid": "WriteTheContainersLogs",
+      "Effect": "Allow",
+      "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+      "Resource": [
+        "arn:aws:logs:eu-north-1:ACCOUNT_ID:log-group:/clavis/*",
+        "arn:aws:logs:eu-north-1:ACCOUNT_ID:log-group:/clavis/*:log-stream:*"
+      ]
+    },
+    {
+      "Sid": "LogInToTheRegistry",
+      "Effect": "Allow",
+      "Action": "ecr:GetAuthorizationToken",
+      "Resource": "*"
+    },
+    {
+      "Sid": "PullTheImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": "arn:aws:ecr:eu-north-1:ACCOUNT_ID:repository/clavis/*"
+    }
+  ]
+}

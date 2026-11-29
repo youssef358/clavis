@@ -1,0 +1,5 @@
+flowchart TD
+  Fetch[Fetch the commit] --> Cached{Already cached?}
+  Cached -->|yes| Reuse[Reuse the checkout]
+  Cached -->|no| Clone[Clone into the cache]
+  Clone --> Reuse

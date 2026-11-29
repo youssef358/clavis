@@ -1,0 +1,9 @@
+[Unit]
+Description=Clavis: dump the clavis database to S3
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+Environment=HOME=/root
+ExecStart=/opt/clavis/bin/clavis-backup.sh

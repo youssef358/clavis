@@ -1,0 +1,1 @@
+CREATE INDEX "repos_full_name_lower_idx" ON "repos" USING btree (lower("full_name"));

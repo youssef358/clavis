@@ -1,0 +1,221 @@
+# `docker compose up -d` starts what development needs: Postgres and Temporal. The product
+# itself (migrate, api, worker, chat, web) sits behind the `app` profile: `docker compose
+# --profile app up -d --build` builds the api-service and web-app images and runs the whole
+# stack, with browsers on http://localhost:3000.
+
+# The api-service image, shared by migrate, api, worker and chat: one image, four commands.
+# Only `api` builds it: several services building one tag at once can fail a cold build
+# with `image "…clavis/api-service:local": already exists`.
+x-api-service: &api-service
+  image: clavis/api-service:local
+  profiles: ["app"]
+  # The image's own user, stated again so no override can drop it.
+  user: "10001:10001"
+  # The same .env as the processes started by hand, when there is one; the variables
+  # below replace the ones that name localhost.
+  env_file:
+    - path: .env
+      required: false
+  # Nothing in the image is written at run time; /tmp is tsx's cache, git's per-call
+  # homes and ripgrep's scratch.
+  read_only: true
+  tmpfs:
+    - /tmp
+
+# Inside the compose network the database and Temporal are services, not localhost.
+x-api-service-env: &api-service-env
+  DATABASE_URL: postgres://app_user:app_user@postgres:5432/clavis
+  DATABASE_URL_MIGRATIONS: postgres://postgres:postgres@postgres:5432/clavis
+  TEMPORAL_ADDRESS: temporal:7233
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./infra/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  temporal:
+    image: temporalio/temporal:latest
+    # Named volumes are created root-owned; the image's default user (uid 1000)
+    # can't write to /data without this. Runs as root only for local dev.
+    user: root
+    command: server start-dev --ip 0.0.0.0 --db-filename /data/temporal.db
+    ports:
+      - "7233:7233" # gRPC
+      - "8233:8233" # Web UI
+    volumes:
+      - temporal-data:/data
+    # The worker waits for this rather than racing the server's start-up.
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Applies pending migrations as the tables' owner, then exits; api and worker start
+  # only once it has succeeded.
+  migrate:
+    <<: *api-service
+    # Built by the api service; this local tag is never pulled from a registry.
+    pull_policy: never
+    command: ["node", "--import", "tsx", "scripts/migrate.ts"]
+    environment:
+      <<: *api-service-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *api-service
+    build:
+      context: .
+      dockerfile: apps/api-service/Dockerfile
+    command: ["node", "--import", "tsx", "src/http/server.ts"]
+    environment:
+      <<: *api-service-env
+      PORT: "3001"
+      # env_file hands every api-service container the whole .env and `environment` overrides
+      # it: the API reads no model key, so its container holds none.
+      PLATFORM_LLM_API_KEY: ""
+      BEDROCK_API_KEY: ""
+    ports:
+      - "3001:3001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *api-service
+    # Built by the api service; this local tag is never pulled from a registry.
+    pull_policy: never
+    command: ["node", "--import", "tsx", "src/temporal/main.ts"]
+    environment:
+      <<: *api-service-env
+      # .env's REPO_CACHE_DIR names a path in a checkout; the cache is this volume.
+      REPO_CACHE_DIR: /repo-cache
+    volumes:
+      # Created from the image's /repo-cache, so it starts owned by uid 10001.
+      - repo-cache:/repo-cache
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+    # SIGTERM drains: running Activities get 30 s, and the worker gives up 60 s after
+    # the signal. Docker's default 10 s would kill it mid-drain.
+    stop_grace_period: 90s
+    # Repository content runs in no sandbox, so the worker's own limits bound what one
+    # Generation can take: memory, CPU, and processes (git and ripgrep children included).
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+
+  # The chat service: the api-service image, serving a repository's chat routes
+  # only. It holds the Platform Key and the GitHub App's key, and clones into the worker's repo
+  # cache. Browsers reach it only through web's rewrite, so it publishes no port.
+  chat:
+    <<: *api-service
+    # Built by the api service; this local tag is never pulled from a registry.
+    pull_policy: never
+    command: ["node", "--import", "tsx", "src/chat/server.ts"]
+    environment:
+      <<: *api-service-env
+      CHAT_PORT: "3002"
+      # .env's REPO_CACHE_DIR names a path in a checkout; the cache is the worker's volume.
+      REPO_CACHE_DIR: /repo-cache
+      # Sessions are read with no identity provider (src/auth/session-reader.ts), so the
+      # container does not hold the login App's secret that env_file would hand it.
+      GITHUB_CLIENT_SECRET: ""
+    volumes:
+      # One cache for both processes: a clone either one made serves the other, and the
+      # cache's cross-process lock keeps them from cloning one commit twice.
+      - repo-cache:/repo-cache
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3002/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # SIGTERM stops new requests and lets the answers in flight finish, each within
+    # CHAT_ANSWER_TIMEOUT_SECONDS (180 s by default). Docker's default 10 s would cut them.
+    stop_grace_period: 210s
+    # No sandbox here either, so the worker's limits bound what answers can take: memory,
+    # CPU, and processes (git and ripgrep children included).
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+
+  # Next's standalone server: the one origin browsers use. Its rewrites reach the
+  # chat service for a repository's chat routes and the api service for every other /api/*
+  # path, so Better Auth's cookie and callbacks stay on :3000.
+  web:
+    image: clavis/web-app:local
+    build:
+      context: .
+      dockerfile: apps/web-app/Dockerfile
+      args:
+        # Fixed into the rewrites at `next build`, so they are build arguments: the api and
+        # chat services' addresses on this network.
+        API_INTERNAL_URL: http://api:3001
+        CHAT_INTERNAL_URL: http://chat:3002
+    profiles: ["app"]
+    # The image's own user, stated again so no override can drop it.
+    user: "10001:10001"
+    # No env_file: the web-app reads only API_INTERNAL_URL, which the image carries, and
+    # .env holds keys it must never see.
+    read_only: true
+    tmpfs:
+      - /tmp
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+      chat:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  pg-data:
+  temporal-data:
+  repo-cache:

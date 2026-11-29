@@ -1,0 +1,4 @@
+flowchart TD
+  Req[POST /repos] --> Check{Repository visible?}
+  Check -->|yes| Ok["Return {status: 202}"]
+  Check -->|no| Err["Return {error: not_found}"]

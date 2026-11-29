@@ -1,0 +1,8 @@
+flowchart TD
+  subgraph api[API process]
+    Routes[Routes<br>and handlers] --> Auth[Session check]
+  end
+  subgraph data["Data<br>layer"]
+    Store[Wiki store] --> DB[(Postgres)]
+  end
+  Auth --> Store

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.env
+*.tsbuildinfo
+.cache/
+Temp/
+.next/
+next-env.d.ts
+
+# Real env files of the production stack, made from deploy/env/*.env.example: never committed.
+deploy/env/*.env

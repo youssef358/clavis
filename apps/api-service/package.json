@@ -1,0 +1,51 @@
+{
+  "name": "@clavis/api-service",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:db:name": "tsx test/test-db-cli.ts name",
+    "test:db:drop": "tsx test/test-db-cli.ts drop",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "dev:api": "tsx watch src/http/server.ts",
+    "dev:worker": "tsx watch --include src/temporal/workflows src/temporal/main.ts",
+    "dev:chat": "tsx watch src/chat/server.ts",
+    "llm:set-org-config": "tsx scripts/set-org-llm-config.ts",
+    "org:keep-one": "tsx scripts/keep-one-organization.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/amazon-bedrock": "5.0.113",
+    "@clavis/shared": "workspace:^",
+    "@hono/node-server": "^2.1.1",
+    "@openrouter/ai-sdk-provider": "^3.1.0",
+    "@temporalio/activity": "^1.23.0",
+    "@temporalio/client": "^1.23.0",
+    "@temporalio/worker": "^1.23.0",
+    "@temporalio/workflow": "^1.23.0",
+    "@vscode/ripgrep": "^1.18.0",
+    "ai": "^7.0.137",
+    "better-auth": "^1.7.2",
+    "dotenv": "^17.4.2",
+    "drizzle-orm": "^0.45.2",
+    "hono": "^4.13.5",
+    "jsdom": "29.1.1",
+    "mermaid": "12.1.0",
+    "octokit": "^5.0.5",
+    "postgres": "^3.4.9",
+    "tsx": "^4.23.13",
+    "zod": "^4.5.4"
+  },
+  "devDependencies": {
+    "@better-auth/cli": "^1.4.21",
+    "@temporalio/common": "^1.23.0",
+    "@temporalio/testing": "^1.23.0",
+    "@types/node": "^26.4.0",
+    "drizzle-kit": "^0.31.10",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
+  }
+}

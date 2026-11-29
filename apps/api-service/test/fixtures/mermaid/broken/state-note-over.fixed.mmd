@@ -1,0 +1,8 @@
+stateDiagram-v2
+  [*] --> Pending
+  Pending --> Generating : claimed
+  Generating --> Published : validated
+  Generating --> Failed : error
+  note right of Generating : holds a lease
+  Published --> [*]
+  Failed --> [*]

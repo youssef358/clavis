@@ -1,0 +1,10 @@
+{
+  "Rules": [
+    {
+      "ID": "delete-dumps-after-30-days",
+      "Status": "Enabled",
+      "Filter": { "Prefix": "postgres/" },
+      "Expiration": { "Days": 30 }
+    }
+  ]
+}

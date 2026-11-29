@@ -1,0 +1,9 @@
+sequenceDiagram
+  participant C as Client
+  participant API
+  C->>API: GET /orgs/acme/wiki
+  alt revision published
+    API-->>C: 200 with the pages
+  else still generating
+    API-->>C: 202 Accepted
+  end

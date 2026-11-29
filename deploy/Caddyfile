@@ -1,0 +1,25 @@
+# Caddy in front of the web-app: HTTPS for the domain, with Let's Encrypt certificates it renews
+# itself, and every request proxied to the web-app, which rewrites /api/* to the API and the chat
+# service. CLAVIS_DOMAIN (clavis.wiki) comes from the server's .env through compose.
+
+{$CLAVIS_DOMAIN} {
+	# No `encode`: compressing would buffer the chat's event stream, and Next compresses its own
+	# pages already.
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	reverse_proxy web:3000 {
+		# Every chunk goes out as it arrives: an answer streams as server-sent events, for 180
+		# seconds by default and up to 10 minutes. Caddy sets no read, write or response timeout
+		# on a proxied response, so nothing here cuts one short.
+		flush_interval -1
+	}
+}
+
+# The www name, with its own certificate, sends every request to the one origin, so sign-in
+# cookies and the API's CSRF check only ever see that one.
+www.{$CLAVIS_DOMAIN} {
+	redir https://{$CLAVIS_DOMAIN}{uri} permanent
+}

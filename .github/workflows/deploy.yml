@@ -1,0 +1,202 @@
+name: Deploy
+
+# Ships a commit to the production server: on its own once CI has succeeded on a push to main, or by
+# hand to deploy a chosen commit again (an earlier one is a rollback). The job runs in the
+# `production` environment, limited to main, which holds the server's SSH secrets; AWS comes
+# through GitHub's OIDC, so no AWS key is stored anywhere. Pull requests, forks included, never
+# reach this workflow: CI's runs on them are filtered out below.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "A full commit SHA of main to deploy; empty deploys main's head. An earlier commit is a rollback."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  # The OIDC token the AWS role is assumed with.
+  id-token: write
+
+# One deploy at a time; a second one waits rather than cutting the first short.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # A CI run on a push to main in this repository: a fork's pull request can come from a branch
+    # named main too, and never deploys. A repository that has not been set up for deploying (no
+    # AWS_DEPLOY_ROLE_ARN repository variable: a fork, or this one before its runbook is done)
+    # skips the deploy after CI instead of failing; a run by hand goes on, to say what is missing.
+    # The variable is the repository's, not the environment's: a job's `if` cannot read the
+    # variables of an environment it has not entered yet.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (vars.AWS_DEPLOY_ROLE_ARN != '' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 60
+    env:
+      AWS_REGION: eu-north-1
+
+    steps:
+      # Secrets cannot be read in a job's `if`, so the server's are checked here: after CI, a
+      # missing one skips the deploy with a notice; by hand, any missing value fails the run with
+      # one message naming them all.
+      - name: Check the deploy's configuration
+        id: configured
+        env:
+          EVENT: ${{ github.event_name }}
+          ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          HOST: ${{ secrets.SERVER_HOST }}
+          KEY: ${{ secrets.SERVER_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+        run: |
+          missing=""
+          [ -n "$ROLE" ] || missing="$missing the repository variable AWS_DEPLOY_ROLE_ARN,"
+          [ -n "$HOST" ] || missing="$missing the secret SERVER_HOST,"
+          [ -n "$KEY" ] || missing="$missing the secret SERVER_SSH_KEY,"
+          [ -n "$KNOWN_HOSTS" ] || missing="$missing the secret SERVER_KNOWN_HOSTS,"
+          if [ -z "$missing" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          message="Deploying is not set up: missing${missing%,}. docs/deploy.md, Part 10, says where each goes."
+          if [ "$EVENT" = workflow_dispatch ]; then
+            echo "::error::$message"
+            exit 1
+          fi
+          echo "::notice::$message Skipping the deploy."
+          echo "ok=false" >> "$GITHUB_OUTPUT"
+
+      - name: Choose the commit
+        id: release
+        if: steps.configured.outputs.ok == 'true'
+        env:
+          COMMIT: ${{ inputs.commit }}
+          CI_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          head=$(gh api "repos/$REPOSITORY/commits/main" --jq .sha)
+          if [ "$EVENT" = workflow_run ]; then
+            sha=$CI_COMMIT
+            # CI runs can finish out of order: an older commit's must not replace a newer one.
+            if [ "$sha" != "$head" ]; then
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              echo "::notice::$sha is no longer main's head ($head); not deploying it."
+              exit 0
+            fi
+          elif [ -n "$COMMIT" ]; then
+            if ! printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+              echo "commit must be empty or a full 40-character SHA" >&2
+              exit 1
+            fi
+            sha=$COMMIT
+          else
+            sha=$head
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.skip == 'false'
+        with:
+          ref: ${{ steps.release.outputs.sha }}
+          persist-credentials: false
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        if: steps.release.outputs.skip == 'false'
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          role-session-name: clavis-deploy-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        if: steps.release.outputs.skip == 'false'
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
+
+      # The tags are immutable: a commit's images are pushed once, and a rollback or a deploy run
+      # again finds them and skips the build.
+      - name: Look for the commit's images
+        id: images
+        if: steps.release.outputs.skip == 'false'
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+        run: |
+          missing=false
+          for repository in clavis/api-service clavis/web-app; do
+            if ! aws ecr describe-images --repository-name "$repository" \
+              --image-ids imageTag="$SHA" > /dev/null 2>&1; then
+              missing=true
+            fi
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.images.outputs.missing == 'true'
+
+      - name: Build and push the api-service image
+        if: steps.images.outputs.missing == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/api-service/Dockerfile
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/clavis/api-service:${{ steps.release.outputs.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.release.outputs.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=api-service
+          cache-to: type=gha,scope=api-service,mode=max
+
+      # The rewrites are fixed at `next build`: the image's defaults are the compose network's
+      # http://api:3001 and http://chat:3002, which production runs on too.
+      - name: Build and push the web-app image
+        if: steps.images.outputs.missing == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/web-app/Dockerfile
+          push: true
+          provenance: false
+          tags: ${{ steps.ecr.outputs.registry }}/clavis/web-app:${{ steps.release.outputs.sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.release.outputs.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=web-app
+          cache-to: type=gha,scope=web-app,mode=max
+
+      # The one step that knows the server. The `deploy` user may run one command, the deploy
+      # script, which reads the release's files from stdin and takes the commit as its only
+      # argument; it pulls that commit's images from ECR with the server's own AWS user.
+      - name: Deploy on the server
+        if: steps.release.outputs.skip == 'false'
+        env:
+          SHA: ${{ steps.release.outputs.sha }}
+          SERVER_HOST: ${{ secrets.SERVER_HOST }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+          SERVER_KNOWN_HOSTS: ${{ secrets.SERVER_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$SERVER_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$SERVER_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          tar -C deploy -czf - compose.yml compose.aws.yml Caddyfile postgres bin systemd |
+            ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o ServerAliveInterval=30 "deploy@$SERVER_HOST" "$SHA"
+
+      - name: Forget the SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

@@ -1,0 +1,215 @@
+# The production stack on one server: Caddy in front, then the web-app, the API, the worker, the
+# chat service, Postgres and Temporal's dev server. The server never builds: the two images come
+# from the registry, tagged with the commit they were built from. It runs from /opt/clavis, where
+# .env sets the registry, the tag and the domain, and env/ holds one file per container, each
+# readable by root only:
+#
+#   docker compose -f compose.yml -f compose.aws.yml up -d
+#
+# compose.aws.yml sends every container's logs to CloudWatch Logs. Without it they stay in
+# Docker's local, rotated log files. Only Caddy publishes ports to the world; Temporal's are on
+# the server's loopback only, reached through an SSH tunnel.
+
+name: clavis
+
+# Docker's rotated local log files, unless compose.aws.yml replaces them.
+x-logging: &logging
+  driver: local
+
+# The api-service image, shared by migrate, api, worker and chat: one image, four commands.
+x-api-service: &api-service
+  image: ${CLAVIS_REGISTRY:?set CLAVIS_REGISTRY in .env}/clavis/api-service:${CLAVIS_IMAGE_TAG:?set CLAVIS_IMAGE_TAG in .env}
+  # The image's own user, stated again so no override can drop it.
+  user: "10001:10001"
+  # Nothing in the image is written at run time; /tmp is tsx's cache, git's per-call homes and
+  # ripgrep's scratch.
+  read_only: true
+  tmpfs:
+    - /tmp
+  logging: *logging
+
+services:
+  # Terminates HTTPS for the domain, with certificates from Let's Encrypt kept on its volume, and
+  # proxies every request to the web-app, the one origin browsers use.
+  caddy:
+    image: caddy:2.11.9-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      CLAVIS_DOMAIN: ${CLAVIS_DOMAIN:?set CLAVIS_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+    logging: *logging
+
+  # Passwords come from env/postgres.env; the init script creates app_user and the clavis
+  # database the first time the volume is empty, and never again.
+  postgres:
+    image: postgres:17.11-alpine
+    env_file:
+      - env/postgres.env
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP: while the init script runs, a temporary server answers on the socket only and
+      # then restarts, so a check on the socket could pass before the database is up for good.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d clavis"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    stop_grace_period: 60s
+    restart: unless-stopped
+    logging: *logging
+
+  # Temporal's dev server, pinned, with its SQLite file on a volume: work in progress only, so a
+  # lost file costs the runs in flight, which a Refresh starts again.
+  temporal:
+    image: temporalio/temporal:1.8.2
+    # Named volumes are created root-owned and the image's user (uid 1000) cannot write /data.
+    # Its ports are on the server's loopback only.
+    user: root
+    command: server start-dev --ip 0.0.0.0 --db-filename /data/temporal.db
+    ports:
+      - "127.0.0.1:7233:7233"
+      - "127.0.0.1:8233:8233"
+    volumes:
+      - temporal-data:/data
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+    logging: *logging
+
+  # Applies pending migrations as the tables' owner, then exits. The deploy runs it before it
+  # starts anything that reads the database.
+  migrate:
+    <<: *api-service
+    command: ["node", "--import", "tsx", "scripts/migrate.ts"]
+    env_file:
+      - env/migrate.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *api-service
+    command: ["node", "--import", "tsx", "src/http/server.ts"]
+    env_file:
+      - env/api.env
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      PORT: "3001"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    <<: *api-service
+    command: ["node", "--import", "tsx", "src/temporal/main.ts"]
+    env_file:
+      - env/worker.env
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      REPO_CACHE_DIR: /repo-cache
+    volumes:
+      # Created from the image's /repo-cache, so it starts owned by uid 10001.
+      - repo-cache:/repo-cache
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      temporal:
+        condition: service_healthy
+    restart: unless-stopped
+    # SIGTERM drains: running Activities get 30 s, and the worker gives up 60 s after the signal.
+    stop_grace_period: 90s
+    # Repository content runs in no sandbox, so the worker's own limits bound what one Generation
+    # can take: memory, CPU, and processes (git and ripgrep children included).
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+
+  # Serves a repository's chat routes only, holding Clavis's key and the GitHub App's key, and
+  # clones into the worker's repo cache. Browsers reach it through the web-app's rewrite.
+  chat:
+    <<: *api-service
+    command: ["node", "--import", "tsx", "src/chat/server.ts"]
+    env_file:
+      - env/chat.env
+    environment:
+      REPO_CACHE_DIR: /repo-cache
+      CHAT_PORT: "3002"
+    volumes:
+      - repo-cache:/repo-cache
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3002/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # SIGTERM lets the answers in flight finish, each within CHAT_ANSWER_TIMEOUT_SECONDS.
+    stop_grace_period: 210s
+    mem_limit: 4g
+    cpus: 2
+    pids_limit: 512
+
+  # Next's standalone server. Its rewrites to http://api:3001 and http://chat:3002 were fixed when
+  # the image was built. It reads no secret: its env file holds only the legal pages' public
+  # contact address.
+  web:
+    image: ${CLAVIS_REGISTRY:?set CLAVIS_REGISTRY in .env}/clavis/web-app:${CLAVIS_IMAGE_TAG:?set CLAVIS_IMAGE_TAG in .env}
+    env_file:
+      - env/web.env
+    user: "10001:10001"
+    read_only: true
+    tmpfs:
+      - /tmp
+    depends_on:
+      api:
+        condition: service_healthy
+      chat:
+        condition: service_healthy
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    logging: *logging
+
+volumes:
+  pg-data:
+  temporal-data:
+  repo-cache:
+  caddy-data:
+  caddy-config:
