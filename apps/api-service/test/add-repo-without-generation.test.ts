@@ -3,7 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { withOrgContext, type Db } from "../src/db/client.js";
 import { repos, workspaceRepos } from "../src/db/schema.js";
-import type { GenerateWikiInput } from "../src/generation/job.js";
+import type { MemberGenerationInput } from "../src/generation/job.js";
 import type { GithubClient, GithubRepoMetadata } from "../src/github/client.js";
 import { recordInstallation } from "../src/github/installations.js";
 import { createApp } from "../src/http/app.js";
@@ -73,7 +73,7 @@ const fakeGithub: GithubClient = {
 };
 
 /** Every Generation the API asked to start. */
-const starts: GenerateWikiInput[] = [];
+const starts: MemberGenerationInput[] = [];
 const fakeStarter: GenerationStarter = {
   start: (input) => {
     starts.push(input);

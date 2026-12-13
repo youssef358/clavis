@@ -145,6 +145,7 @@ export async function generateWiki(input: GenerateWikiInput): Promise<GenerateWi
     if (decided.kind === "cache_hit") {
       return { outcome: "cache_hit", revisionId: decided.revisionId, failure: null };
     }
+    if (decided.kind === "busy") return { outcome: "busy", revisionId: null, failure: null };
     job = decided.job;
 
     step = "clone";
@@ -192,14 +193,16 @@ export async function generateWiki(input: GenerateWikiInput): Promise<GenerateWi
  * Preflight, repeated while another run holds a live claim on the same
  * revision (two Organizations generating one public commit at once). That run
  * either publishes — the next preflight is a cache hit — or fails or expires,
- * and this run takes the claim over.
+ * and this run takes the claim over. A Platform run does not wait: the run
+ * holding the claim is already bringing the public wiki up to date, so it
+ * answers busy at once.
  */
 async function preflightUntilDecided(
   input: GenerateWikiInput & { workflowId: string; runId: string },
-): Promise<Exclude<PreflightResult, { kind: "busy" }>> {
+): Promise<PreflightResult> {
   for (let poll = 1; ; poll += 1) {
     const result = await preflight(input);
-    if (result.kind !== "busy") return result;
+    if (result.kind !== "busy" || "platform" in input) return result;
     if (poll >= MAX_BUSY_POLLS) {
       throw ApplicationFailure.create({
         type: BUSY_TIMEOUT,

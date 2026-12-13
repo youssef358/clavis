@@ -20,6 +20,7 @@ import { FAILURE_TYPE, USER_FIXABLE_MESSAGES, userFixable } from "../src/generat
 import type {
   FailureInfo,
   GenerateWikiInput,
+  MemberGenerationInput,
   GenerateWikiResult,
   GenerationJob,
   OutlineSummary,
@@ -36,7 +37,7 @@ import { createOpenRouterModelFactory, type ModelFactory } from "../src/llm/mode
 import { saveOrgLlmConfig } from "../src/llm/org-config.js";
 import { SourceUnavailableError } from "../src/source/resolve.js";
 import { createActivities, type Activities } from "../src/temporal/activities.js";
-import { generationWorkflowId } from "../src/temporal/ids.js";
+import { generationWorkflowId, platformGenerationWorkflowId } from "../src/temporal/ids.js";
 import type { generateWiki } from "../src/temporal/workflows/index.js";
 import { getArtifact, listPages } from "../src/wiki/store.js";
 import { createRepoWithHistory } from "./helpers/git-fixture.js";
@@ -82,7 +83,9 @@ async function runWorkflow(
   return worker.runUntil(
     env.client.workflow.execute<typeof generateWiki>("generateWiki", {
       taskQueue,
-      workflowId: workflowId ?? `${generationWorkflowId(input.orgId, input.repoId)}:${taskQueue}`,
+      workflowId:
+        workflowId ??
+        `${"platform" in input ? platformGenerationWorkflowId(input.repoId) : generationWorkflowId(input.orgId, input.repoId)}:${taskQueue}`,
       args: [input],
     }),
   );
@@ -91,7 +94,7 @@ async function runWorkflow(
 describe("generateWiki orchestration", () => {
   // Stand-in activities: these tests pin what the workflow decides from what
   // its activities report, so nothing here touches a database or a model.
-  const INPUT: GenerateWikiInput = {
+  const INPUT: MemberGenerationInput = {
     orgId: "org_fake",
     repoId: "repo_fake",
     trigger: "refresh",
@@ -239,6 +242,28 @@ describe("generateWiki orchestration", () => {
     expect(scheduledAt).toHaveLength(3);
     // Server time, which the test environment skips forward: two minutes really passed.
     expect(scheduledAt[1]! - scheduledAt[0]!).toBeGreaterThanOrEqual(120_000);
+  });
+
+  it("ends a Platform run at once, recording nothing, when another run holds the revision", async () => {
+    let preflights = 0;
+    const recorded: FailureRecord[] = [];
+    const result = await runWorkflow(
+      fakeActivities({
+        preflight: () => {
+          preflights += 1;
+          return Promise.resolve(BUSY);
+        },
+        finalizeFailure: (record) => {
+          recorded.push(record);
+          return Promise.resolve();
+        },
+      }),
+      { platform: true, repoId: "repo_fake" },
+    );
+
+    expect(result).toEqual({ outcome: "busy", revisionId: null, failure: null });
+    expect(preflights).toBe(1);
+    expect(recorded).toEqual([]);
   });
 
   it("gives up on a revision that stays busy and records a system failure", async () => {
@@ -924,6 +949,57 @@ describe("generation pipeline", () => {
     ]);
   }, 60_000);
 
+  it("publishes a public wiki as a Platform run: its own run, and no Organization told", async () => {
+    const repo = await addRepo("platform-lib");
+
+    const result = await runWorkflow(
+      activitiesWith(() => routedModel(wikiRoute())),
+      {
+        platform: true,
+        repoId: repo.repoId,
+      },
+    );
+
+    const revision = revisionOf(result, "published");
+    expect(await publishedPointer(repo.repoId)).toBe(revision.revisionId);
+    expect(
+      await query(sql`SELECT status, revision_id, finished_at IS NOT NULL AS finished
+          FROM platform_refresh_runs WHERE repo_id = ${repo.repoId}`),
+    ).toEqual([{ status: "succeeded", revision_id: revision.revisionId, finished: true }]);
+    expect(
+      await query(
+        sql`SELECT schedule_budget FROM wiki_revisions WHERE id = ${revision.revisionId}`,
+      ),
+    ).toEqual([{ schedule_budget: true }]);
+    expect(await runStatuses(repo.repoId)).toEqual([]);
+    expect(await notificationsFor(repo.repoId)).toEqual([]);
+  }, 60_000);
+
+  it("records a failed Platform run on its revision and its own run, telling nobody", async () => {
+    const repo = await addRepo("platform-thin");
+    const thin = { pages: OUTLINE.pages.filter((page) => page.slug !== "storage") };
+    const model = routedModel(() => ({ text: JSON.stringify(thin) }));
+
+    const result = await runWorkflow(
+      activitiesWith(() => model),
+      {
+        platform: true,
+        repoId: repo.repoId,
+      },
+    );
+
+    expect(result.outcome).toBe("failed");
+    const [run] = await query<{ status: string; failure: RunFailure | null }>(
+      sql`SELECT status, failure FROM platform_refresh_runs WHERE repo_id = ${repo.repoId}`,
+    );
+    expect(run).toMatchObject({ status: "failed", failure: { step: "outline" } });
+    expect(
+      await query(sql`SELECT status FROM wiki_revisions WHERE repo_id = ${repo.repoId}`),
+    ).toEqual([{ status: "failed" }]);
+    expect(await runStatuses(repo.repoId)).toEqual([]);
+    expect(await notificationsFor(repo.repoId)).toEqual([]);
+  }, 60_000);
+
   it("short-circuits a second run for the same commit as a cache hit, without the model", async () => {
     const repo = await addRepo("cached");
     const first = await generate(repo.repoId, () => routedModel(wikiRoute()));
@@ -1309,7 +1385,7 @@ describe("generation pipeline", () => {
   it("tells every member who asked how the run ended, published or failed", async () => {
     const repo = await addRepo("asked-twice");
     // The queue's fresh run: the member who asked first, and the other one.
-    const asked: GenerateWikiInput = {
+    const asked: MemberGenerationInput = {
       orgId: ORG,
       repoId: repo.repoId,
       trigger: "refresh",

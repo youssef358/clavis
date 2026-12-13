@@ -75,7 +75,7 @@ describe("generation job types", () => {
     expectTypeOf<OutlineSummary["pages"][number]["kind"]>().toEqualTypeOf<OutlinePageKind>();
     expectTypeOf<FailureInfo["detail"]>().toEqualTypeOf<string | null>();
     expectTypeOf<GenerateWikiResult["outcome"]>().toEqualTypeOf<
-      "published" | "cache_hit" | "failed"
+      "published" | "cache_hit" | "failed" | "busy"
     >();
     expect(job.generatorVersion).toBe(generatorVersionFor(job.model.provider, job.model.modelId));
   });

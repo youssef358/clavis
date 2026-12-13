@@ -33,6 +33,7 @@ import { writePage, type WritePageInput } from "../generation/page-agent.js";
 import { runPreflight } from "../generation/preflight.js";
 import { membersToNotify } from "../generation/requesters.js";
 import { executionId, findActiveRun, finishRun } from "../generation/runs.js";
+import { findRunningPlatformRun, finishPlatformRun } from "../refresh/platform-runs.js";
 import { validateRevisionContent } from "../generation/validate.js";
 import type { GithubClient } from "../github/client.js";
 import type { ModelFactory, ModelRef } from "../llm/models.js";
@@ -172,7 +173,8 @@ export function createActivities(deps: ActivityDeps) {
       // is resolved again now, not taken from preflight: its grants may have
       // changed since.
       getToken: async () => {
-        if (job.installationId === null) return null;
+        // A Platform run reads public repositories only, anonymously.
+        if (job.installationId === null || job.orgId === null) return null;
         const repo = await findRepo(job.repoId);
         if (repo === null) throw userFixable("source_unavailable");
         return mintTokenFor(sourceDeps, {
@@ -249,14 +251,16 @@ export function createActivities(deps: ActivityDeps) {
    * revision keeps the lost attempt's claim until the lease expires; a later
    * run then takes it over.
    */
-  async function finishOrphanedRun(orgId: string, failure: RunFailure): Promise<void> {
+  async function finishOrphanedRun(orgId: string | null, failure: RunFailure): Promise<void> {
     const execution = Context.current().info.workflowExecution;
     if (execution === undefined) return;
-    const runId = await findActiveRun(
-      db,
-      orgId,
-      executionId(execution.workflowId, execution.runId),
-    );
+    const claimant = executionId(execution.workflowId, execution.runId);
+    if (orgId === null) {
+      const runId = await findRunningPlatformRun(db, claimant);
+      if (runId !== null) await finishPlatformRun(db, { runId, status: "failed", failure });
+      return;
+    }
+    const runId = await findActiveRun(db, orgId, claimant);
     if (runId !== null) {
       await finishRun(db, { orgId, runId, status: "failed", revisionId: null, failure });
     }
@@ -446,17 +450,31 @@ export function createActivities(deps: ActivityDeps) {
         }),
       ),
 
+    /**
+     * Records a published generation: the run, and the notification of every
+     * member who asked for it. A Platform run records its own run and tells
+     * nobody.
+     */
     finalizeSuccess: (job: GenerationJob) =>
       classified(async () => {
+        const { orgId } = job;
+        if (orgId === null) {
+          await finishPlatformRun(db, {
+            runId: job.runId,
+            status: "succeeded",
+            revisionId: job.revisionId,
+          });
+          return;
+        }
         await finishRun(db, {
-          orgId: job.orgId,
+          orgId,
           runId: job.runId,
           status: "succeeded",
           revisionId: job.revisionId,
         });
         for (const member of membersToNotify(job)) {
           await notify(db, {
-            orgId: job.orgId,
+            orgId,
             userId: member,
             type: "generation.succeeded",
             payload: {
@@ -483,7 +501,8 @@ export function createActivities(deps: ActivityDeps) {
      * Generation status; all copied by name — never `detail`, which can quote a
      * provider's answer, and which both strict schemas reject as an unknown
      * key. Every member who asked for the Generation is notified
-     * (membersToNotify).
+     * (membersToNotify). A Platform run records the failure on its revision
+     * and its own run, and tells nobody.
      */
     finalizeFailure: (input: {
       generate: GenerateWikiInput;
@@ -499,22 +518,32 @@ export function createActivities(deps: ActivityDeps) {
           message: failure.message,
           step,
         };
+        const orgId = "platform" in generate ? null : generate.orgId;
         if (job !== null) {
           await failRevision(db, claimOf(job), {
             step,
             message: failure.message,
             detail: failure.detail,
           });
-          await finishRun(db, {
-            orgId: job.orgId,
-            runId: job.runId,
-            status: "failed",
-            revisionId: job.revisionId,
-            failure: runFailure,
-          });
+          if (job.orgId === null) {
+            await finishPlatformRun(db, {
+              runId: job.runId,
+              status: "failed",
+              failure: runFailure,
+            });
+          } else {
+            await finishRun(db, {
+              orgId: job.orgId,
+              runId: job.runId,
+              status: "failed",
+              revisionId: job.revisionId,
+              failure: runFailure,
+            });
+          }
         } else {
-          await finishOrphanedRun(generate.orgId, runFailure);
+          await finishOrphanedRun(orgId, runFailure);
         }
+        if ("platform" in generate) return;
         const repoFullName =
           job?.repoFullName ?? (await findRepo(generate.repoId))?.fullName ?? generate.repoId;
         for (const member of membersToNotify(generate)) {

@@ -10,7 +10,7 @@ import {
 } from "../src/github/client.js";
 import type { Db } from "../src/db/client.js";
 import { repos } from "../src/db/schema.js";
-import type { GenerateWikiInput } from "../src/generation/job.js";
+import type { MemberGenerationInput } from "../src/generation/job.js";
 import { recordInstallation } from "../src/github/installations.js";
 import type { GenerationStarter } from "../src/temporal/client.js";
 import { generationWorkflowId } from "../src/temporal/ids.js";
@@ -142,7 +142,7 @@ const fakeGithub: GithubClient = {
   mintInstallationToken: () => Promise.reject(new Error("the API never mints a token")),
 };
 
-const starts: GenerateWikiInput[] = [];
+const starts: MemberGenerationInput[] = [];
 /** Answers as createGenerationStarter does; no run ever finishes in this file. */
 const running = new Set<string>();
 const fakeStarter: GenerationStarter = {

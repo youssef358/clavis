@@ -3,7 +3,7 @@ import {
   WorkflowNotFoundError,
   type Client,
 } from "@temporalio/client";
-import type { GenerateWikiInput, GenerationRequest } from "../generation/job.js";
+import type { MemberGenerationInput, GenerationRequest } from "../generation/job.js";
 import { generationWorkflowId, queuedGenerationWorkflowId, TASK_QUEUE } from "./ids.js";
 // Type-only: the API names the workflows by their registered names, so the
 // workflow module never loads in the API process.
@@ -17,7 +17,7 @@ export interface GenerationStarter {
    * one's id, and the request waits in the repository's queue for a fresh run
    * once that one ends.
    */
-  start(input: GenerateWikiInput): Promise<{ workflowId: string; started: boolean }>;
+  start(input: MemberGenerationInput): Promise<{ workflowId: string; started: boolean }>;
 }
 
 /**

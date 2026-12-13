@@ -587,11 +587,12 @@ export async function failRevision(
  * `repos.published_revision_id` (the repository's HEAD may have returned to
  * an older commit); a private one moves this Organization's workspace pointer.
  * Throws unless the revision is published, belongs to the repository, and is
- * public or this Organization's own.
+ * public or this Organization's own. `orgId` null is the Platform's own
+ * scheduled refresh, which links public revisions only.
  */
 export async function linkPublishedRevision(
   db: Db,
-  link: { orgId: string; repoId: string; revisionId: string; revisionOrgId: string | null },
+  link: { orgId: string | null; repoId: string; revisionId: string; revisionOrgId: string | null },
 ): Promise<void> {
   const { orgId, repoId, revisionId, revisionOrgId } = link;
   if (revisionOrgId !== null && revisionOrgId !== orgId) {
@@ -619,10 +620,11 @@ export async function linkPublishedRevision(
       await tx.update(repos).set({ publishedRevisionId: revisionId }).where(eq(repos.id, repoId));
       return;
     }
+    // A private revision is this Organization's own, checked above.
     const linked = await tx
       .update(workspaceRepos)
       .set({ publishedRevisionId: revisionId })
-      .where(and(eq(workspaceRepos.orgId, orgId), eq(workspaceRepos.repoId, repoId)))
+      .where(and(eq(workspaceRepos.orgId, revisionOrgId), eq(workspaceRepos.repoId, repoId)))
       .returning({ id: workspaceRepos.id });
     if (linked.length === 0) {
       throw new Error(`repository ${repoId} is not in organization ${orgId}'s workspace`);

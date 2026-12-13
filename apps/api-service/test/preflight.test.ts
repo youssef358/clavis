@@ -18,6 +18,7 @@ import { withOrgContext, type Db } from "../src/db/client.js";
 import {
   generationRuns,
   notifications,
+  platformRefreshRuns,
   repos,
   wikiRevisions,
   workspaceRepos,
@@ -1500,5 +1501,180 @@ describe("runPreflight — a member's run counts as the public wiki's scheduled 
       lastCheckedAt: null,
       refreshDueAt: null,
     });
+  });
+});
+
+describe("runPreflight — the Platform's scheduled refresh of a public wiki", () => {
+  /** The Platform's input for the repository, under its own workflow id. */
+  function platformInput(repoId: string, runId: string = randomUUID()) {
+    return {
+      platform: true as const,
+      repoId,
+      workflowId: `generate-wiki:platform:${repoId}`,
+      runId,
+    };
+  }
+
+  /**
+   * Preflight's dependencies with the scheduler's daily cap set to `capMicros`; by default one
+   * that other tests' scheduled spend cannot reach.
+   */
+  function platformDeps(capMicros = Number.MAX_SAFE_INTEGER): PreflightDeps {
+    const base = deps();
+    return {
+      ...base,
+      config: {
+        ...base.config,
+        scheduledRefresh: { ...base.config.scheduledRefresh, dailyCapMicros: capMicros },
+      },
+    };
+  }
+
+  function platformRunsOf(repoId: string) {
+    return db
+      .select({
+        id: platformRefreshRuns.id,
+        status: platformRefreshRuns.status,
+        revisionId: platformRefreshRuns.revisionId,
+        workflowId: platformRefreshRuns.workflowId,
+      })
+      .from(platformRefreshRuns)
+      .where(eq(platformRefreshRuns.repoId, repoId))
+      .orderBy(asc(platformRefreshRuns.createdAt));
+  }
+
+  async function scheduleBudgetOf(revisionId: string): Promise<boolean | undefined> {
+    const [row] = await withOrgContext(db, null, (tx) =>
+      tx
+        .select({ scheduleBudget: wikiRevisions.scheduleBudget })
+        .from(wikiRevisions)
+        .where(eq(wikiRevisions.id, revisionId)),
+    );
+    return row?.scheduleBudget;
+  }
+
+  it("claims the public revision on the scheduler's budget, as a run of no Organization", async () => {
+    const fixture = publishOnGithub("6001", "platform/claimed");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6001",
+      fullName: "platform/claimed",
+      visibility: "public",
+    });
+    const input = platformInput(repoId);
+
+    const job = jobOf(await runPreflight(platformDeps(), input));
+
+    const claimant = `${input.workflowId}/${input.runId}`;
+    expect(job).toEqual({
+      orgId: null,
+      repoId,
+      repoFullName: "platform/claimed",
+      userId: null,
+      trigger: "scheduled",
+      revisionId: expect.any(String) as unknown,
+      revisionOrgId: null,
+      claimant,
+      runId: expect.any(String) as unknown,
+      commitSha: fixture.shas[1],
+      cloneUrl: fixture.url,
+      installationId: null,
+      model: { provider: "openrouter", modelId: config.llm.platform.model, keySource: "platform" },
+      generatorVersion: generatorVersionFor("openrouter", config.llm.platform.model),
+      pageConcurrency: config.generation.pageConcurrency,
+    });
+    expect(await scheduleBudgetOf(job.revisionId)).toBe(true);
+    expect(await platformRunsOf(repoId)).toEqual([
+      { id: job.runId, status: "running", revisionId: job.revisionId, workflowId: claimant },
+    ]);
+    expect(await runsOf(ORG_A, repoId)).toEqual([]);
+    expect(await notificationsOf(ORG_A, repoId)).toEqual([]);
+
+    // A retried preflight keeps its claim and its run.
+    const again = jobOf(await runPreflight(platformDeps(0), input));
+    expect(again).toMatchObject({ revisionId: job.revisionId, runId: job.runId });
+    expect(await platformRunsOf(repoId)).toHaveLength(1);
+  });
+
+  it("serves a head already published as a free cache hit that moves the public pointer", async () => {
+    publishOnGithub("6002", "platform/cached");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6002",
+      fullName: "platform/cached",
+      visibility: "public",
+    });
+    const job = jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+    await publish(job);
+    await db.update(repos).set({ publishedRevisionId: null }).where(eq(repos.id, repoId));
+    const memberRuns = await runsOf(ORG_A, repoId);
+
+    const result = await runPreflight(platformDeps(0), platformInput(repoId));
+
+    expect(result).toEqual({ kind: "cache_hit", revisionId: job.revisionId });
+    expect((await repoRow(repoId))?.publishedRevisionId).toBe(job.revisionId);
+    expect(await platformRunsOf(repoId)).toEqual([
+      expect.objectContaining({ status: "cache_hit", revisionId: job.revisionId }),
+    ]);
+    expect(await runsOf(ORG_A, repoId)).toEqual(memberRuns);
+    expect(await notificationsOf(ORG_A, repoId)).toHaveLength(0);
+  });
+
+  it("refuses once scheduled refreshes spent the scheduler's cap, whatever members spent", async () => {
+    publishOnGithub("6003", "platform/capped");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6003",
+      fullName: "platform/capped",
+      visibility: "public",
+    });
+    const scheduled = await publicWikiSpentMicros(db, config.llm.platformSpend.price, "schedule");
+
+    const refused = await failureOf(runPreflight(platformDeps(scheduled), platformInput(repoId)));
+
+    expectUserFixable(refused, "public_wikis_cap_reached");
+    expect(await revisionsOf(ORG_A, repoId)).toEqual([]);
+    expect(await platformRunsOf(repoId)).toEqual([]);
+
+    // The members' spend has no say: their cap at 0 still lets the scheduler generate.
+    const onMembersCapZero = platformDeps(scheduled + 1);
+    onMembersCapZero.config.llm = {
+      ...onMembersCapZero.config.llm,
+      platformSpend: { ...onMembersCapZero.config.llm.platformSpend, publicWikisDailyCapMicros: 0 },
+    };
+    expect((await runPreflight(onMembersCapZero, platformInput(repoId))).kind).toBe("generate");
+  });
+
+  it("answers busy while a member's run holds the revision", async () => {
+    publishOnGithub("6004", "platform/busy");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6004",
+      fullName: "platform/busy",
+      visibility: "public",
+    });
+    jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+
+    expect(await runPreflight(platformDeps(), platformInput(repoId))).toEqual({ kind: "busy" });
+    expect(await platformRunsOf(repoId)).toEqual([]);
+  });
+
+  it("quarantines a public wiki it can no longer read anonymously, and records no run", async () => {
+    const fixture = publishOnGithub("6005", "platform/gone");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6005",
+      fullName: "platform/gone",
+      visibility: "public",
+    });
+    const job = jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+    await publish(job);
+    makePrivate("6005", "platform/gone", fixture.dir);
+
+    const refused = await failureOf(runPreflight(platformDeps(), platformInput(repoId)));
+
+    expectUserFixable(refused, "source_unavailable");
+    expect(await repoRow(repoId)).toMatchObject({ visibility: "private" });
+    expect((await revisionsOf(ORG_A, repoId)).map((revision) => revision.status)).toEqual([
+      "quarantined",
+    ]);
+    expect(await platformRunsOf(repoId)).toEqual([]);
+    // The Workspace entry is the Organization's to update, on its own next run.
+    expect(await workspaceStatus(ORG_A, repoId)).toBe("active");
   });
 });

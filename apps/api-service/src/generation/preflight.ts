@@ -16,6 +16,7 @@ import { claimRevision, findPublishedRevision, linkPublishedRevision } from "../
 import type { RevisionIdentity } from "../wiki/types.js";
 import { FAILURE_TYPE, publicWikisQuotaExceeded, userFixable } from "./failures.js";
 import type { GenerateWikiInput, GenerationJob, PreflightResult } from "./job.js";
+import { runPlatformPreflight } from "./platform-preflight.js";
 import { membersToNotify } from "./requesters.js";
 import {
   closeTimedOutRuns,
@@ -131,6 +132,7 @@ export async function runPreflight(
   deps: PreflightDeps,
   input: PreflightInput,
 ): Promise<PreflightResult> {
+  if ("platform" in input) return runPlatformPreflight(deps, input);
   const { db, config } = deps;
   const { orgId, repoId, trigger, userId } = input;
   const execution = executionId(input.workflowId, input.runId);
