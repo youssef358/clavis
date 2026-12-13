@@ -8,7 +8,7 @@ import {
   workspaceRepos,
 } from "../db/schema.js";
 import type { KeySource } from "../llm/models.js";
-import { SPEND_WINDOW_MS } from "../llm/spend.js";
+import { SPEND_WINDOW_MS, type PublicBudget } from "../llm/spend.js";
 import type { TokenUsage } from "../llm/usage.js";
 import { normalizeCommitSha } from "./identity.js";
 import type {
@@ -147,7 +147,10 @@ export async function findPublishedRevision(
  *
  * Every claim also records `keySource`, whose key pays for this attempt's model
  * calls, so the usage it records is counted against that key's limits. A row
- * the claim does not take keeps the payer it had.
+ * the claim does not take keeps the payer it had. A new public revision also
+ * records `budget`, the daily cap its usage counts against; a taken-over one
+ * keeps the budget it was created with, so usage already counted under one
+ * cap never moves to the other.
  *
  * The spend limits sum a revision's usage at its creation time, over the
  * window of SPEND_WINDOW_MS that ends now. A claim that takes the row dates it
@@ -172,6 +175,7 @@ export async function claimRevision(
   identity: RevisionIdentity,
   claimant: string,
   keySource: KeySource,
+  budget: PublicBudget = "members",
   leaseMs: number = CLAIM_LEASE_MS,
 ): Promise<ClaimResult> {
   const key = normalized(identity);
@@ -186,6 +190,7 @@ export async function claimRevision(
         generatorVersion: key.generatorVersion,
         status: "generating",
         keySource,
+        scheduleBudget: isPublic && budget === "schedule",
         claimedBy: claimant,
         claimExpiresAt: leaseEnd(leaseMs),
       })

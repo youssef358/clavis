@@ -398,7 +398,7 @@ describe("claimRevision", () => {
         await recordUsage(db, first, usageOf(1_000_000, 100_000));
         await createdHoursAgo(first, 23);
         await abandon(first, how);
-        const spentBefore = await publicWikiSpentMicros(db, PRICE);
+        const spentBefore = await publicWikiSpentMicros(db, PRICE, "members");
 
         await claim(id, "run-2");
 
@@ -408,7 +408,7 @@ describe("claimRevision", () => {
           outputTokens: 100_000,
         });
         // In the window before the takeover and after it: the earlier attempt counts once.
-        expect(await publicWikiSpentMicros(db, PRICE)).toBe(spentBefore);
+        expect(await publicWikiSpentMicros(db, PRICE, "members")).toBe(spentBefore);
       });
 
       it("drops the usage of a row created before the spend window: only the new attempt's counts", async () => {
@@ -419,16 +419,16 @@ describe("claimRevision", () => {
         await abandon(first, how);
         // 25 hours old, so already out of the window: the sums below differ by the new
         // attempt's spend alone, exactly, whatever else the window holds.
-        const spentBefore = await publicWikiSpentMicros(db, PRICE);
+        const spentBefore = await publicWikiSpentMicros(db, PRICE, "members");
 
         const second = await claim(id, "run-2");
 
         expect(await revisionAgeSeconds(second.revisionId, null)).toBeLessThan(60);
         expect((await revisionRow(second.revisionId, null)).tokenUsage).toBeNull();
-        expect(await publicWikiSpentMicros(db, PRICE)).toBe(spentBefore);
+        expect(await publicWikiSpentMicros(db, PRICE, "members")).toBe(spentBefore);
         // 100,000 in and 10,000 out are 30,800 whole micro-dollars.
         await recordUsage(db, second, usageOf(100_000, 10_000));
-        expect((await publicWikiSpentMicros(db, PRICE)) - spentBefore).toBe(30_800);
+        expect((await publicWikiSpentMicros(db, PRICE, "members")) - spentBefore).toBe(30_800);
       });
     },
   );
@@ -505,6 +505,30 @@ describe("claimRevision", () => {
       keySource: "org",
       tokenUsage: null,
     });
+  });
+
+  it("records which public budget pays for a new public revision; a private one has none", async () => {
+    const repoId = await newRepo("public");
+    const members = await claim(identity(repoId, null), "run-members");
+    const scheduledId = identity(repoId, null, OTHER_SHA);
+    const scheduled = await claimRevision(db, scheduledId, "run-schedule", "platform", "schedule");
+    const privateRef = await claim(identity(repoId, ORG_A), "run-a", "platform");
+
+    expect((await revisionRow(members.revisionId, null)).scheduleBudget).toBe(false);
+    expect((await revisionRow(scheduled.revisionId, null)).scheduleBudget).toBe(true);
+    expect((await revisionRow(privateRef.revisionId, ORG_A)).scheduleBudget).toBe(false);
+  });
+
+  it("keeps the budget a public revision had when another claim takes it over", async () => {
+    const id = identity(await newRepo("public"), null);
+    const first = await claimRevision(db, id, "run-1", "platform", "schedule");
+    const ref = { revisionId: first.revisionId, orgId: null, claimant: "run-1" };
+    await failRevision(db, ref, { step: "generatePage", message: "boom", detail: null });
+
+    const second = await claimRevision(db, id, "run-2", "platform", "members");
+
+    expect(second).toEqual({ kind: "claimed", revisionId: first.revisionId });
+    expect((await revisionRow(first.revisionId, null)).scheduleBudget).toBe(true);
   });
 
   it("leaves the payer of a revision it does not claim", async () => {

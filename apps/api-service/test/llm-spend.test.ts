@@ -57,15 +57,18 @@ async function revision(row: {
   usage: Usage;
   hoursAgo?: number;
   status?: "generating" | "published" | "failed" | "quarantined";
+  /** Paid from the scheduler's cap rather than the members'; public revisions only. */
+  scheduleBudget?: boolean;
 }): Promise<string> {
   const [inserted] = await owner.execute<{ id: string }>(sql`
     INSERT INTO wiki_revisions
-      (repo_id, org_id, commit_sha, generator_version, status, key_source, token_usage, created_at)
+      (repo_id, org_id, commit_sha, generator_version, status, key_source, token_usage, created_at,
+        schedule_budget)
     VALUES (
       ${row.repoId}, ${row.orgId}, ${randomUUID().replaceAll("-", "").padEnd(40, "0")}, 'spend',
       ${row.status ?? "published"}, ${row.keySource},
       ${row.usage === null ? null : JSON.stringify(row.usage)}::jsonb,
-      now() - make_interval(hours => ${row.hoursAgo ?? 1})
+      now() - make_interval(hours => ${row.hoursAgo ?? 1}), ${row.scheduleBudget ?? false}
     )
     RETURNING id
   `);
@@ -140,8 +143,8 @@ describe("publicWikiSpentMicros", () => {
     // it too: this test reads what its own rows add. Each amount it adds is a whole number of
     // micro-dollars, so the sum rounded up grows by exactly that amount.
     const then = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    const before = await publicWikiSpentMicros(db, PRICE);
-    const beforeThen = await publicWikiSpentMicros(db, PRICE, then);
+    const before = await publicWikiSpentMicros(db, PRICE, "members");
+    const beforeThen = await publicWikiSpentMicros(db, PRICE, "members", then);
     const repoId = await newRepo("public");
     for (const status of ["generating", "published", "failed", "quarantined"] as const) {
       await revision({
@@ -167,14 +170,37 @@ describe("publicWikiSpentMicros", () => {
     // The window's tokens are summed, then priced once.
     const spent = costMicros(usage(1_000_000, 40_000), PRICE);
     expect(spent).toBe(255_200);
-    expect((await publicWikiSpentMicros(db, PRICE)) - before).toBe(spent);
+    expect((await publicWikiSpentMicros(db, PRICE, "members")) - before).toBe(spent);
 
     // The window is the 24 hours before `now`: two hours ago, the 25-hour-old revision was
     // 23 hours old. Only that lower bound applies, as the database's clock writes created_at.
     expect(SPEND_WINDOW_MS).toBe(24 * 60 * 60 * 1000);
     const spentThen = costMicros(usage(10_000_000, 40_000), PRICE);
     expect(spentThen).toBe(2_235_200);
-    expect((await publicWikiSpentMicros(db, PRICE, then)) - beforeThen).toBe(spentThen);
+    expect((await publicWikiSpentMicros(db, PRICE, "members", then)) - beforeThen).toBe(spentThen);
+  });
+
+  it("sums the scheduler's public revisions apart from the members'", async () => {
+    const membersBefore = await publicWikiSpentMicros(db, PRICE, "members");
+    const scheduleBefore = await publicWikiSpentMicros(db, PRICE, "schedule");
+    const repoId = await newRepo("public");
+    await revision({
+      repoId,
+      orgId: null,
+      keySource: "platform",
+      usage: usage(1_000_000, 0),
+      scheduleBudget: true,
+    });
+    await revision({ repoId, orgId: null, keySource: "platform", usage: usage(0, 1_000_000) });
+    // A private revision is in neither.
+    await revision({ repoId, orgId: ORG_C, keySource: "platform", usage: usage(5_000_000, 0) });
+
+    expect((await publicWikiSpentMicros(db, PRICE, "schedule")) - scheduleBefore).toBe(
+      costMicros(usage(1_000_000, 0), PRICE),
+    );
+    expect((await publicWikiSpentMicros(db, PRICE, "members")) - membersBefore).toBe(
+      costMicros(usage(0, 1_000_000), PRICE),
+    );
   });
 });
 

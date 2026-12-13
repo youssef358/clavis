@@ -1136,6 +1136,7 @@ describe("runPreflight — the daily limits on Clavis's key", () => {
   async function earlierRevision(
     orgId: string | null,
     inputTokens = 0,
+    options: { scheduleBudget?: boolean } = {},
   ): Promise<{ repoId: string; revisionId: string }> {
     const [repo] = await db
       .insert(repos)
@@ -1157,6 +1158,7 @@ describe("runPreflight — the daily limits on Clavis's key", () => {
           status: "failed",
           keySource: "platform",
           tokenUsage: { inputTokens, outputTokens: 0 },
+          scheduleBudget: options.scheduleBudget ?? false,
         })
         .returning({ id: wikiRevisions.id }),
     );
@@ -1197,8 +1199,11 @@ describe("runPreflight — the daily limits on Clavis's key", () => {
     });
     // Another Organization's public wiki spent a million tokens today: the cap is shared.
     await earlierRevision(null, 1_000_000);
-    const spentToday = await publicWikiSpentMicros(db, price());
+    const spentToday = await publicWikiSpentMicros(db, price(), "members");
     expect(spentToday).toBeGreaterThanOrEqual(220_000);
+    // The scheduler's spend has a cap of its own and never counts here.
+    await earlierRevision(null, 50_000_000, { scheduleBudget: true });
+    expect(await publicWikiSpentMicros(db, price(), "members")).toBe(spentToday);
 
     const refused = await failureOf(
       runPreflight(
@@ -1268,7 +1273,7 @@ describe("runPreflight — the daily limits on Clavis's key", () => {
     // Its three public wikis of the day, one of which spent a million tokens.
     await earlierRuns(ORG_LIMITS_BOTH, await earlierRevision(null, 1_000_000), 3, "failed");
     expect(await countRecentPublicRuns(db, ORG_LIMITS_BOTH)).toBe(3);
-    const spentToday = await publicWikiSpentMicros(db, price());
+    const spentToday = await publicWikiSpentMicros(db, price(), "members");
 
     const refused = await failureOf(
       runPreflight(

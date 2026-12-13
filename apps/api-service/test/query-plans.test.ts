@@ -505,9 +505,13 @@ describe("the plans of the spend sums on Clavis's key, as app_user", () => {
   }, 120_000);
 
   it("sums the public wikis of the last 24 hours through wiki_revisions_public_created_idx", async () => {
-    const [spent] = await sent("wiki_revisions", () => publicWikiSpentMicros(db, SPEND_PRICE));
+    for (const budget of ["members", "schedule"] as const) {
+      const [spent] = await sent("wiki_revisions", () =>
+        publicWikiSpentMicros(db, SPEND_PRICE, budget),
+      );
 
-    expect(await planOf(spent!, PLATFORM)).toContain("wiki_revisions_public_created_idx");
+      expect(await planOf(spent!, PLATFORM)).toContain("wiki_revisions_public_created_idx");
+    }
   });
 
   it("sums an Organization's private wikis on Clavis's key through its partial index", async () => {

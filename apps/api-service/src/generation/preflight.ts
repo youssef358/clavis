@@ -58,8 +58,9 @@ async function resolveModel(
 
 /**
  * Refuses a Generation on Clavis's key that its daily limits leave no room
- * for. A public wiki: once public wikis have spent the Platform's cap in the
- * last 24 hours, then once the Organization has had its daily number of them.
+ * for. A public wiki: once the public wikis members asked for have spent the
+ * Platform's cap in the last 24 hours (the scheduled refresh's spend has a cap
+ * of its own), then once the Organization has had its daily number of them.
  * A private wiki: once the Organization's private wikis have spent its budget.
  * Each limit is reached when what it counts equals it, so 0 refuses all such
  * work.
@@ -73,7 +74,7 @@ async function refuseOverClavisKeyLimits(
   const { price, publicWikisDailyCapMicros, orgPrivateWikisDailyBudgetMicros } =
     config.llm.platformSpend;
   if (source === "public") {
-    const spent = await publicWikiSpentMicros(db, price);
+    const spent = await publicWikiSpentMicros(db, price, "members");
     if (spent >= publicWikisDailyCapMicros) {
       throw userFixable(
         "public_wikis_cap_reached",
@@ -240,7 +241,7 @@ export async function runPreflight(
     }
   }
 
-  const claim = await claimRevision(db, identity, execution, model.keySource);
+  const claim = await claimRevision(db, identity, execution, model.keySource, "members");
   if (claim.kind === "published") return cacheHit(claim.revisionId);
   if (claim.kind === "busy") return { kind: "busy" };
 

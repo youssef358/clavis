@@ -86,20 +86,41 @@ function windowStart(now: Date): Date {
 }
 
 /**
- * What public wikis cost Clavis's key in the 24 hours before `now`, for the whole Platform: every
- * public revision created in the window, whatever its status. Read in the platform context, where
- * no Organization's revision is visible (wiki_revisions_public_created_idx).
+ * Which daily cap pays for a public revision on Clavis's key: the one members' adds and Refreshes
+ * share, or the scheduled refresh's own.
+ */
+export type PublicBudget = "members" | "schedule";
+
+/** A public revision's budget, as a literal for the same reason as onClavisKey. */
+function paidFrom(budget: PublicBudget): SQL {
+  return budget === "schedule"
+    ? sql`${wikiRevisions.scheduleBudget}`
+    : sql`NOT ${wikiRevisions.scheduleBudget}`;
+}
+
+/**
+ * What public wikis paid from `budget` cost Clavis's key in the 24 hours before `now`, for the
+ * whole Platform: every such public revision created in the window, whatever its status. Read in
+ * the platform context, where no Organization's revision is visible
+ * (wiki_revisions_public_created_idx).
  */
 export async function publicWikiSpentMicros(
   db: Db,
   price: PlatformPrice,
+  budget: PublicBudget,
   now: Date = new Date(),
 ): Promise<number> {
   const [row] = await withOrgContext(db, null, (tx) =>
     tx
       .select(totals(wikiRevisions.tokenUsage))
       .from(wikiRevisions)
-      .where(and(isNull(wikiRevisions.orgId), gt(wikiRevisions.createdAt, windowStart(now)))),
+      .where(
+        and(
+          isNull(wikiRevisions.orgId),
+          gt(wikiRevisions.createdAt, windowStart(now)),
+          paidFrom(budget),
+        ),
+      ),
   );
   return costMicros(row ?? { inputTokens: 0, outputTokens: 0 }, price);
 }
