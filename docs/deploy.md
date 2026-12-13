@@ -17,19 +17,19 @@ What runs where:
   step reaches the server over SSH. The server never builds.
 - **Backups:** a dump of the `clavis` database every night at 03:00 UTC to an S3 bucket, kept 30
   days.
-- **Monitoring:** AWS Budgets emails, a Route 53 health check on `https://clavis.wiki/healthz`, and
+- **Monitoring:** AWS Budgets emails, a Route 53 health check on `https://<domain>/healthz`, and
   every container's logs in CloudWatch Logs, kept 14 days.
 
 ## The values, and where each goes
 
-Keep every value in a password manager as you create it. The domain is `clavis.wiki`, registered in
-step 4; the env templates already carry it, and the contact address `privacy@clavis.wiki`.
+Keep every value in a password manager as you create it. `<domain>` stands for your domain, without
+`https://`, registered in step 4; the contact address is `privacy@<domain>`.
 
 | Value                                                               | Made in                             | Goes into                                                                                |
 | ------------------------------------------------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------- |
 | `CLAVIS_DOMAIN`                                                     | step 4                              | server `/opt/clavis/.env`                                                                |
-| `BETTER_AUTH_URL` = `https://clavis.wiki`                           | step 4                              | `env/api.env` and `env/chat.env`                                                         |
-| `LEGAL_CONTACT_EMAIL` = `privacy@clavis.wiki`                       | step 11                             | `env/web.env`                                                                            |
+| `BETTER_AUTH_URL` = `https://<domain>`                              | step 4                              | `env/api.env` and `env/chat.env`                                                         |
+| `LEGAL_CONTACT_EMAIL` = `privacy@<domain>`                          | step 11                             | `env/web.env`                                                                            |
 | `CLAVIS_REGISTRY` = `<account id>.dkr.ecr.eu-north-1.amazonaws.com` | step 12                             | `/opt/clavis/.env`                                                                       |
 | `CLAVIS_BACKUP_BUCKET`                                              | step 12                             | `/opt/clavis/.env`                                                                       |
 | `clavis-server` access key                                          | step 12                             | server `/root/.aws/credentials`                                                          |
@@ -63,14 +63,13 @@ Work in `eu-north-1` (Europe (Stockholm)) throughout, except where a step says o
 
 ## Part 2: the domain
 
-3. **The name** is `clavis.wiki`, chosen by the owner. Route 53 sells `.wiki`: it is on AWS's list
-   of the top-level domains Route 53 registers (Generic top-level domains,
-   <https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/registrar-tld-list.html>), for one to
-   ten years. The list gives no price; the checkout shows it.
-4. **Register it** in Route 53, Registered domains, Register domains, `clavis.wiki`, paid by card.
-   Route 53 offers **no privacy protection for `.wiki`** (its entry in the same list says "Not
-   supported"), so the contact details you give may be published in the domain's public
-   registration record: give ones you accept seeing there. This is `CLAVIS_DOMAIN`.
+3. **Choose the name.** Check that Route 53 sells its top-level domain on AWS's list
+   (<https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/registrar-tld-list.html>), and read
+   that entry's privacy protection: where it says "Not supported", the contact details you give
+   may be published in the domain's public registration record. The list gives no price; the
+   checkout shows it.
+4. **Register it** in Route 53, Registered domains, Register domains, paid by card. This is
+   `CLAVIS_DOMAIN`, written `<domain>` below.
 5. **Create a free DNS zone** in Lightsail, Domains & DNS, Create DNS zone, for that domain, and note
    its four name servers.
 6. **Point the domain at it:** Route 53, Registered domains, the domain, Edit name servers: replace
@@ -90,10 +89,10 @@ Work in `eu-north-1` (Europe (Stockholm)) throughout, except where a step says o
    the same there. SSH stays open to everyone because GitHub's runners deploy over it; the server
    accepts keys only.
 10. **Add the DNS records:** in the Lightsail DNS zone, two A records to the static IP: one for the
-    domain itself (`@`) and one for `www`, which Caddy redirects to `https://clavis.wiki`. Wait
-    until `nslookup clavis.wiki` and `nslookup www.clavis.wiki` answer with that address: Caddy
+    domain itself (`@`) and one for `www`, which Caddy redirects to `https://<domain>`. Wait
+    until `nslookup <domain>` and `nslookup www.<domain>` answer with that address: Caddy
     cannot get the certificates before.
-11. **Forward `privacy@clavis.wiki` to your own inbox.** The privacy and terms pages give that
+11. **Forward `privacy@<domain>` to your own inbox.** The privacy and terms pages give that
     address, and neither Route 53 nor Lightsail handles mail. Use ImprovMX's free plan (one domain,
     25 aliases, 500 forwarded emails a day): sign up at <https://improvmx.com>, add the domain, and
     create the alias `privacy` forwarding to your own address. The destination stays in ImprovMX's
@@ -107,8 +106,8 @@ Work in `eu-north-1` (Europe (Stockholm)) throughout, except where a step says o
     | TXT  | `v=spf1 include:spf.improvmx.com ~all` |          |
 
     ImprovMX's dashboard checks the records and shows the domain's own if they differ; it is the
-    source of truth. Send a test mail to `privacy@clavis.wiki` once it shows them as valid.
-    `privacy@clavis.wiki` is `LEGAL_CONTACT_EMAIL` (step 25).
+    source of truth. Send a test mail to `privacy@<domain>` once it shows them as valid.
+    `privacy@<domain>` is `LEGAL_CONTACT_EMAIL` (step 25).
 
     Not chosen: Forward Email's free plan keeps the forwarding destination in a public TXT record,
     which would publish your own address. Amazon SES does receive mail in `eu-north-1`, but it does
@@ -207,7 +206,7 @@ Work in `eu-north-1` (Europe (Stockholm)) throughout, except where a step says o
     shows under another service name, filter on that one. Budgets refresh up to three times a day,
     so alerts can come hours late: the emergency stop is step 39.
 17. **The health check:** Route 53, Health checks, Create health check: endpoint by domain name
-    `clavis.wiki`, protocol HTTPS, port 443, path `/healthz`, standard interval, failure threshold 3.
+    `<domain>`, protocol HTTPS, port 443, path `/healthz`, standard interval, failure threshold 3.
     On the next page create an alarm that emails you through a new SNS topic (Route 53 creates it in
     `us-east-1`, where its health-check metrics live), and confirm the subscription email. It reports
     unhealthy until the first deploy is done.
@@ -217,12 +216,12 @@ Work in `eu-north-1` (Europe (Stockholm)) throughout, except where a step says o
 Both are created under your own GitHub account. "Clavis (local)" stays for development.
 
 18. **The sign-in OAuth App:** <https://github.com/settings/developers>, New OAuth App: name
-    `Clavis`, homepage `https://clavis.wiki`, callback `https://clavis.wiki/api/auth/callback/github`.
+    `Clavis`, homepage `https://<domain>`, callback `https://<domain>/api/auth/callback/github`.
     Generate a client secret. The Client ID and the secret are `GITHUB_CLIENT_ID` and
     `GITHUB_CLIENT_SECRET`.
 19. **The GitHub App:** <https://github.com/settings/apps/new>:
-    - name `Clavis` (another if it is taken), homepage `https://clavis.wiki`;
-    - Setup URL `https://clavis.wiki/api/github/setup`, with **Redirect on update** ticked;
+    - name `Clavis` (another if it is taken), homepage `https://<domain>`;
+    - Setup URL `https://<domain>/api/github/setup`, with **Redirect on update** ticked;
     - no callback URL, and "Request user authorization (OAuth) during installation" unticked;
     - Webhook: **Active unticked**;
     - Repository permissions: **Contents: Read-only** (Metadata: Read-only comes with it);
@@ -382,7 +381,7 @@ Both are created under your own GitHub account. "Clavis (local)" stays for devel
     systemctl list-timers clavis-backup.timer      # the next run, 03:00 UTC
     ```
 
-35. **The live check,** with two GitHub accounts, on `https://clavis.wiki`:
+35. **The live check,** with two GitHub accounts, on `https://<domain>`:
     - sign in;
     - add a public repository and read its wiki;
     - browse and search `/wiki`;

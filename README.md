@@ -207,12 +207,11 @@ pnpm dev:web                                   # the web-app, http://localhost:3
   work.
 - **Compose is for your machine.** It uses development passwords and Temporal's dev server.
 
-**Running your own copy for others.** The hosted Clavis runs at clavis.wiki; your copy sets its
-own domain. `BETTER_AUTH_URL` and both GitHub Apps' URLs move to it, behind HTTPS and with real
-passwords. The privacy policy and the terms (`/privacy`, `/terms`) describe the hosted Clavis:
-they name its operator, AWS as its host, and its limits. Rewrite them to say what your copy does,
-or remove them, and set `LEGAL_CONTACT_EMAIL` (see `apps/web-app/.env.example`) to your own
-address.
+**Running your own copy for others.** Your copy needs a domain of its own. `BETTER_AUTH_URL` and
+both GitHub Apps' URLs move to it, behind HTTPS and with real passwords. The privacy policy and
+the terms (`/privacy`, `/terms`) describe the hosted Clavis: they name its operator, AWS as its
+host, and its limits. Rewrite them to say what your copy does, or remove them, and set
+`LEGAL_CONTACT_EMAIL` (see `apps/web-app/.env.example`) to your own address.
 
 [docs/development.md](docs/development.md) covers every route, setting and process in detail.
 

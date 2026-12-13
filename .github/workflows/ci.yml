@@ -199,7 +199,7 @@ jobs:
         env:
           CLAVIS_REGISTRY: registry.example
           CLAVIS_IMAGE_TAG: ci
-          CLAVIS_DOMAIN: clavis.wiki
+          CLAVIS_DOMAIN: clavis.example
         run: |
           for name in postgres migrate api worker chat web; do
             cp "env/$name.env.example" "env/$name.env"
