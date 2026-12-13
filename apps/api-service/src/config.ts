@@ -75,14 +75,16 @@ const githubAppEnv = z.object({
     ),
 });
 
+/** The App's URL slug, which only the API's install link needs. */
+const githubInstallEnv = z.object({ GITHUB_APP_SLUG: z.string().min(1) });
+
 /**
- * The App's URL slug, which only the API's install link needs, and the id of the installation
- * of the App on Clavis's own GitHub account, which the API reads public GitHub data with
- * (readPublicly). That id is GitHub's number, optional: unset or empty, public reads go through
- * the Organization's own installation, else the member's sign-in token.
+ * The id of the installation of the App on Clavis's own GitHub account, which public GitHub data
+ * is read with (readPublicly): by the API, and by the worker's scheduled refresh, which has no
+ * member. GitHub's number, optional: unset or empty, public reads go through the Organization's
+ * own installation, else the member's sign-in token.
  */
-const githubInstallEnv = z.object({
-  GITHUB_APP_SLUG: z.string().min(1),
+const githubPlatformInstallationEnv = z.object({
   GITHUB_APP_PLATFORM_INSTALLATION_ID: z
     .string()
     .optional()
@@ -219,6 +221,21 @@ const platformSpendEnv = z.object({
   GUARDRAIL_ORG_QUESTIONS_DAILY_BUDGET_USD: usd(1),
 });
 
+/**
+ * The worker's scheduled refresh: its own daily cap in US dollars on Clavis's key for the public
+ * wikis it regenerates, apart from PLATFORM_PUBLIC_WIKIS_DAILY_CAP_USD, which adds and Refreshes
+ * use (0 refuses every scheduled public Generation); how long after its last check a public
+ * repository is due again; how often each public repository's visibility is checked; how many due
+ * repositories one tick takes; and how many Generations it runs at once.
+ */
+const scheduledRefreshEnv = z.object({
+  PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD: usd(5),
+  SCHEDULED_REFRESH_PUBLIC_INTERVAL_HOURS: positiveInt(168),
+  SCHEDULED_REFRESH_VISIBILITY_INTERVAL_HOURS: positiveInt(24),
+  SCHEDULED_REFRESH_ITEMS_PER_TICK: positiveInt(25),
+  SCHEDULED_REFRESH_CONCURRENCY: positiveInt(2),
+});
+
 const MASTER_KEY_HINT = "generate one with `openssl rand -base64 32`";
 
 /**
@@ -339,6 +356,7 @@ const apiEnv = z.object({
   ...githubLoginEnv.shape,
   ...githubAppEnv.shape,
   ...githubInstallEnv.shape,
+  ...githubPlatformInstallationEnv.shape,
   ...guardrailEnv.shape,
   ...masterKeyEnv.shape,
 });
@@ -348,10 +366,12 @@ const workerBaseEnv = z.object({
   ...databaseEnv.shape,
   ...temporalEnv.shape,
   ...githubAppEnv.shape,
+  ...githubPlatformInstallationEnv.shape,
   ...repoCacheEnv.shape,
   ...guardrailEnv.shape,
   ...llmProviderEnv.shape,
   ...platformSpendEnv.shape,
+  ...scheduledRefreshEnv.shape,
   ...masterKeyEnv.shape,
   ...generationEnv.shape,
 });
@@ -539,15 +559,32 @@ export interface ApiConfig {
   masterKey: Buffer;
 }
 
+/** The worker's scheduled refresh (scheduledRefreshEnv). */
+export interface ScheduledRefreshConfig {
+  /** What scheduled public Generations may spend on Clavis's key in any 24 hours, in micro-dollars. */
+  dailyCapMicros: number;
+  /** How long after its last check a public repository is due again. */
+  publicIntervalMs: number;
+  /** How long after its last visibility check a public repository is checked again. */
+  visibilityIntervalMs: number;
+  /** Due repositories one tick takes. */
+  itemsPerTick: number;
+  /** Generations one tick runs at once. */
+  concurrency: number;
+}
+
 /** What the Temporal worker process reads: no auth secrets, OAuth App, slug or PORT. */
 export interface WorkerConfig {
   databaseUrl: string;
   temporalAddress: string;
   githubApp: GithubAppConfig;
+  /** As ApiConfig.githubPlatformInstallationId: the scheduled refresh reads public metadata with it. */
+  githubPlatformInstallationId: string | null;
   repoCache: RepoCacheConfig;
   guardrails: GuardrailConfig;
   llm: LlmConfig;
   generation: GenerationConfig;
+  scheduledRefresh: ScheduledRefreshConfig;
 }
 
 /** Each answer's budgets (the chat service). */
@@ -594,6 +631,7 @@ export interface ChatConfig {
 
 const SECOND_MS = 1_000;
 const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 /** Not configurable: idle expiry is counted in days, so hourly sweeps are plenty. */
 const SWEEP_INTERVAL_MS = 60 * MINUTE_MS;
@@ -738,6 +776,7 @@ export function parseWorkerConfig(env: Record<string, string | undefined>): Work
     databaseUrl: parsed.DATABASE_URL,
     temporalAddress: parsed.TEMPORAL_ADDRESS,
     githubApp: githubAppConfig(parsed),
+    githubPlatformInstallationId: parsed.GITHUB_APP_PLATFORM_INSTALLATION_ID,
     repoCache: repoCacheConfig(parsed),
     guardrails: guardrailConfig(parsed),
     llm: { platform, platformSpend: platformSpendConfig(parsed), masterKey: parsed.MASTER_KEY },
@@ -746,6 +785,13 @@ export function parseWorkerConfig(env: Record<string, string | undefined>): Work
       pageConcurrency: parsed.GENERATION_PAGE_CONCURRENCY,
       pageMaxSteps: parsed.GENERATION_PAGE_MAX_STEPS,
       pageMaxPromptTokens: parsed.GENERATION_PAGE_MAX_PROMPT_TOKENS,
+    },
+    scheduledRefresh: {
+      dailyCapMicros: micros(parsed.PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD),
+      publicIntervalMs: parsed.SCHEDULED_REFRESH_PUBLIC_INTERVAL_HOURS * HOUR_MS,
+      visibilityIntervalMs: parsed.SCHEDULED_REFRESH_VISIBILITY_INTERVAL_HOURS * HOUR_MS,
+      itemsPerTick: parsed.SCHEDULED_REFRESH_ITEMS_PER_TICK,
+      concurrency: parsed.SCHEDULED_REFRESH_CONCURRENCY,
     },
   };
 }
