@@ -520,9 +520,13 @@ export async function publishRevision(
       // pointer move are one statement, so a concurrent flip to private either
       // lands first (no row updated: quarantine) or waits for this commit and
       // then quarantines this revision along with the others.
+      // A public wiki with no scheduled check yet is due at once; that check dates the next one.
       const pointed = await tx
         .update(repos)
-        .set({ publishedRevisionId: ref.revisionId })
+        .set({
+          publishedRevisionId: ref.revisionId,
+          refreshDueAt: sql`coalesce(${repos.refreshDueAt}, now())`,
+        })
         .where(and(eq(repos.id, ref.repoId), eq(repos.visibility, "public")))
         .returning({ id: repos.id });
       if (pointed.length === 0) {

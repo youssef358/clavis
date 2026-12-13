@@ -136,6 +136,7 @@ export default tseslint.config(
         { type: "markdown", pattern: `${API}/src/markdown` },
         { type: "generation", pattern: `${API}/src/generation` },
         { type: "source", pattern: `${API}/src/source` },
+        { type: "refresh", pattern: `${API}/src/refresh` },
         { type: "notifications", pattern: `${API}/src/notifications` },
         { type: "qa", pattern: `${API}/src/qa` },
         { type: "chat", pattern: `${API}/src/chat` },
@@ -216,6 +217,7 @@ export default tseslint.config(
                         "db",
                         "notifications",
                         "source",
+                        "refresh",
                       ],
                     },
                   },
@@ -310,6 +312,7 @@ export default tseslint.config(
                         "notifications",
                         "source",
                         "markdown",
+                        "refresh",
                       ],
                     },
                   },
@@ -323,6 +326,17 @@ export default tseslint.config(
             {
               from: { element: { type: "source" } },
               allow: { to: { element: { type: ["clone", "db", "github", "wiki"] } } },
+            },
+            // The scheduled refresh's due times, checks and visibility sweep: the database, git,
+            // GitHub and the wiki's quarantine. The pipeline calls into it, never the reverse.
+            {
+              from: { element: { type: "refresh" } },
+              allow: {
+                to: [
+                  { element: { type: ["clone", "db", "github", "source", "wiki"] } },
+                  { file: { categories: "config" } },
+                ],
+              },
             },
             // The chat service, a process of its own: its routes call Q&A and the read side
             // (membership, the Workspace, the served revision), and server.ts

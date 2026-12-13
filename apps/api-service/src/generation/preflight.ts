@@ -7,6 +7,8 @@ import type { ModelRef } from "../llm/models.js";
 import { loadOrgLlmConfig } from "../llm/org-config.js";
 import { orgPrivateWikiSpentMicros, publicWikiSpentMicros } from "../llm/spend.js";
 import { notify } from "../notifications/notify.js";
+import { recordChecked } from "../refresh/checks.js";
+import { nextDueAt } from "../refresh/due.js";
 import { loadWorkspaceRepo, reconcileVisibility } from "../source/reconcile.js";
 import { resolveSource, type SourceDeps, type SourceResolution } from "../source/resolve.js";
 import { normalizeCommitSha } from "../wiki/identity.js";
@@ -179,8 +181,20 @@ export async function runPreflight(
   };
   const activeRun = await findActiveRun(db, orgId, execution);
 
+  /**
+   * A member's run that gets as far as the public wiki's claim has read its
+   * head, so it is the wiki's scheduled check too: the next one is a public
+   * interval away. A run refused before that checked nothing.
+   */
+  const recordPublicCheck = async (): Promise<void> => {
+    if (identity.orgId !== null) return;
+    const nextDue = nextDueAt(new Date(), config.scheduledRefresh.publicIntervalMs, Math.random);
+    await recordChecked(db, { kind: "public", repoId }, commitSha, nextDue);
+  };
+
   /** Serves an already-published revision: no model call, and no quota spent. */
   const cacheHit = async (revisionId: string): Promise<PreflightResult> => {
+    await recordPublicCheck();
     await linkPublishedRevision(db, {
       orgId,
       repoId,
@@ -243,6 +257,7 @@ export async function runPreflight(
 
   const claim = await claimRevision(db, identity, execution, model.keySource, "members");
   if (claim.kind === "published") return cacheHit(claim.revisionId);
+  await recordPublicCheck();
   if (claim.kind === "busy") return { kind: "busy" };
 
   const runId = await startRun(db, {

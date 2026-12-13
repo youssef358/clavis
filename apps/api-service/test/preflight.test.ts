@@ -1403,3 +1403,102 @@ describe("runPreflight — the daily limits on Clavis's key", () => {
     }
   });
 });
+
+describe("runPreflight — a member's run counts as the public wiki's scheduled check", () => {
+  const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+  const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+
+  async function scheduleOf(repoId: string) {
+    const [row] = await db
+      .select({
+        lastCheckedHead: repos.lastCheckedHead,
+        lastCheckedAt: repos.lastCheckedAt,
+        refreshDueAt: repos.refreshDueAt,
+      })
+      .from(repos)
+      .where(eq(repos.id, repoId));
+    return row!;
+  }
+
+  /** Due one public interval after a time in [before, after], plus at most 6 hours of jitter. */
+  function expectDueAWeekFrom(due: Date | null, before: number, after: number): void {
+    expect(config.scheduledRefresh.publicIntervalMs).toBe(WEEK_MS);
+    expect(due!.getTime()).toBeGreaterThanOrEqual(before + WEEK_MS);
+    expect(due!.getTime()).toBeLessThanOrEqual(after + WEEK_MS + SIX_HOURS_MS);
+  }
+
+  it("records the head and the next due time when a member's run claims the public wiki", async () => {
+    const fixture = publishOnGithub("5001", "check/claimed");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "5001",
+      fullName: "check/claimed",
+      visibility: "public",
+    });
+    const before = Date.now();
+
+    jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+
+    const schedule = await scheduleOf(repoId);
+    expect(schedule.lastCheckedHead).toBe(fixture.shas[1]);
+    expect(schedule.lastCheckedAt).toBeInstanceOf(Date);
+    expectDueAWeekFrom(schedule.refreshDueAt, before, Date.now());
+  });
+
+  it("records a cache hit as a check too", async () => {
+    const fixture = publishOnGithub("5002", "check/cached");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "5002",
+      fullName: "check/cached",
+      visibility: "public",
+    });
+    await publish(jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId))));
+    await db
+      .update(repos)
+      .set({ refreshDueAt: new Date(0), lastCheckedHead: null })
+      .where(eq(repos.id, repoId));
+    const before = Date.now();
+
+    expect((await runPreflight(deps(), inputFor(ORG_A, repoId))).kind).toBe("cache_hit");
+
+    const schedule = await scheduleOf(repoId);
+    expect(schedule.lastCheckedHead).toBe(fixture.shas[1]);
+    expectDueAWeekFrom(schedule.refreshDueAt, before, Date.now());
+  });
+
+  it("records nothing for a run refused before its claim", async () => {
+    publishOnGithub("5003", "check/refused");
+    const repoId = await addToWorkspace(ORG_QUOTA, {
+      githubId: "5003",
+      fullName: "check/refused",
+      visibility: "public",
+    });
+
+    await failureOf(
+      runPreflight(deps({ maxGenerationsPerOrgPerDay: 0 }), inputFor(ORG_QUOTA, repoId)),
+    );
+
+    expect(await scheduleOf(repoId)).toEqual({
+      lastCheckedHead: null,
+      lastCheckedAt: null,
+      refreshDueAt: null,
+    });
+  });
+
+  it("leaves a private repository's global columns alone", async () => {
+    privateOnGithub("5004", "check/private");
+    grants.get("inst-a")!.add("check/private");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "5004",
+      fullName: "check/private",
+      visibility: "private",
+    });
+
+    jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+
+    expect(await scheduleOf(repoId)).toEqual({
+      lastCheckedHead: null,
+      lastCheckedAt: null,
+      refreshDueAt: null,
+    });
+  });
+});

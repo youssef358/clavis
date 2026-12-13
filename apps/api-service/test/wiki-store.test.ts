@@ -745,6 +745,25 @@ describe("recordUsage", () => {
 });
 
 describe("publishRevision", () => {
+  it("makes a public wiki that has no scheduled check yet due now, and keeps one it has", async () => {
+    const dueOf = async (repoId: string) =>
+      (await db.select({ due: repos.refreshDueAt }).from(repos).where(eq(repos.id, repoId)))[0]!
+        .due;
+    const unscheduled = await newRepo("public");
+    const scheduled = await newRepo("public");
+    const later = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+    await db.update(repos).set({ refreshDueAt: later }).where(eq(repos.id, scheduled));
+    const privateRepo = await newRepo("private");
+
+    await publishNew(identity(unscheduled, null), "run-1");
+    await publishNew(identity(scheduled, null), "run-1");
+    await publishNew(identity(privateRepo, ORG_A), "run-1");
+
+    expect((await dueOf(unscheduled))!.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(await dueOf(scheduled)).toEqual(later);
+    expect(await dueOf(privateRepo)).toBeNull();
+  });
+
   it("publishes a public revision: repos pointer moved, unkept pages pruned, claim cleared", async () => {
     const repoId = await newRepo("public");
     const ref = await claim(identity(repoId, null), "run-1");
