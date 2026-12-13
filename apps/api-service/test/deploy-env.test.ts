@@ -35,10 +35,11 @@ const SET_BY_COMPOSE: Record<Process, Record<string, string>> = {
   chat: { REPO_CACHE_DIR: "/repo-cache", CHAT_PORT: "3002" },
 };
 
-/** Stand-ins for the values the owner fills in: valid, and never anyone's secret. */
+/** Stand-ins for the values the owner fills in: valid, and never anyone's secret or domain. */
 const FILLED_IN: Record<string, string> = {
   DATABASE_URL: "postgres://app_user:0123abcd@postgres:5432/clavis",
   DATABASE_URL_MIGRATIONS: "postgres://postgres:0123abcd@postgres:5432/clavis",
+  BETTER_AUTH_URL: "https://clavis.example",
   BETTER_AUTH_SECRET: randomBytes(32).toString("base64"),
   GITHUB_CLIENT_ID: "Iv1.0123456789abcdef",
   GITHUB_CLIENT_SECRET: "0123456789abcdef",
@@ -86,8 +87,8 @@ describe("deploy/env templates", () => {
 
   it("starts each process once the owner's values are filled in", () => {
     expect(parseMigrateConfig(containerEnv("migrate")).migrationsUrl).toMatch(/^postgres:/);
-    expect(parseApiConfig(containerEnv("api")).publicOrigin).toBe("https://clavis.wiki");
-    expect(parseChatConfig(containerEnv("chat")).publicOrigin).toBe("https://clavis.wiki");
+    expect(parseApiConfig(containerEnv("api")).publicOrigin).toBe("https://clavis.example");
+    expect(parseChatConfig(containerEnv("chat")).publicOrigin).toBe("https://clavis.example");
     for (const parse of [parseWorkerConfig, parseChatConfig]) {
       const { platform, platformSpend } = parse(
         containerEnv(parse === parseWorkerConfig ? "worker" : "chat"),
@@ -112,15 +113,13 @@ describe("deploy/env templates", () => {
     expect([...template("migrate").keys()]).toEqual(["DATABASE_URL_MIGRATIONS"]);
   });
 
-  it("gives the web-app only the legal pages' public contact address, and no secret", () => {
-    expect([...template("web").entries()]).toEqual([
-      ["LEGAL_CONTACT_EMAIL", "privacy@clavis.wiki"],
-    ]);
+  it("gives the web-app only the legal pages' public contact address, left for the operator", () => {
+    expect([...template("web").entries()]).toEqual([["LEGAL_CONTACT_EMAIL", ""]]);
     const compose = readFileSync(new URL("compose.yml", deployDir), "utf8");
     expect(compose).toMatch(/^ {4}env_file:\n {6}- env\/web\.env$/m);
   });
 
-  it("leaves every secret empty, for the owner to fill in on the server", () => {
+  it("leaves every secret and the domain empty, for the owner to fill in on the server", () => {
     for (const process of PROCESSES) {
       for (const name of Object.keys(FILLED_IN)) {
         if (template(process).has(name)) expect(template(process).get(name), name).toBe("");

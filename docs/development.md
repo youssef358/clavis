@@ -448,9 +448,9 @@ with the contact address in `LEGAL_CONTACT_EMAIL`, which the server reads when
 it starts, so one image serves any address; unset, they say no address is
 published yet. `apps/web-app/.env.example` lists the web-app's variables.
 
-**Running your own copy for others.** The hosted Clavis runs at clavis.wiki; a
-copy that others use sets its own domain in `BETTER_AUTH_URL` and in both
-GitHub Apps' URLs, as "GitHub integration" describes. `/privacy` and `/terms`
+**Running your own copy for others.** A copy that others use sets its own
+domain in `BETTER_AUTH_URL` and in both GitHub Apps' URLs, as "GitHub
+integration" describes. `/privacy` and `/terms`
 describe the hosted Clavis: they name its operator (`LEGAL_OPERATOR` in `lib/legal.ts`),
 AWS as its host and the hosted service's limits. A copy that others use must
 rewrite them to say what that copy does, or remove them
@@ -796,9 +796,9 @@ the containers are not affected).
 
 ## Production
 
-The hosted Clavis, at <https://clavis.wiki>, is one AWS Lightsail server in
-Stockholm running `deploy/compose.yml` (with `deploy/compose.aws.yml` for
-CloudWatch Logs) behind Caddy, which serves HTTPS for the domain and proxies to
+Production is one AWS Lightsail server in Stockholm running
+`deploy/compose.yml` (with `deploy/compose.aws.yml` for CloudWatch Logs) behind
+Caddy, which serves HTTPS for the domain and proxies to
 the web-app without buffering the chat's stream. Each container reads its own
 env file (`deploy/env/*.env.example`, held to `src/config.ts` by
 `test/deploy-env.test.ts`), Postgres takes its passwords from the environment,

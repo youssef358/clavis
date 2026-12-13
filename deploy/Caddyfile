@@ -1,6 +1,6 @@
 # Caddy in front of the web-app: HTTPS for the domain, with Let's Encrypt certificates it renews
 # itself, and every request proxied to the web-app, which rewrites /api/* to the API and the chat
-# service. CLAVIS_DOMAIN (clavis.wiki) comes from the server's .env through compose.
+# service. CLAVIS_DOMAIN comes from the server's .env through compose.
 
 {$CLAVIS_DOMAIN} {
 	# No `encode`: compressing would buffer the chat's event stream, and Next compresses its own
@@ -19,7 +19,8 @@
 }
 
 # The www name, with its own certificate, sends every request to the one origin, so sign-in
-# cookies and the API's CSRF check only ever see that one.
+# cookies and the API's CSRF check only ever see that one. It needs a DNS record of its own;
+# without one, Caddy logs that it cannot get this certificate and serves the domain as before.
 www.{$CLAVIS_DOMAIN} {
 	redir https://{$CLAVIS_DOMAIN}{uri} permanent
 }
