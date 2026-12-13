@@ -1,4 +1,5 @@
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -35,10 +36,28 @@ export const repos = pgTable(
     description: text("description"),
     language: text("language"),
     stars: integer("stars"),
+    // The public wiki's scheduled refresh, which the Platform runs (src/refresh): when the
+    // repository is next checked for new commits (null while it has no published public wiki),
+    // when it was last checked and the head seen then, and the head whose scheduled Generation
+    // failed, which is not tried again until the head moves or a member refreshes.
+    refreshDueAt: timestamp("refresh_due_at", { withTimezone: true }),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    lastCheckedHead: text("last_checked_head"),
+    lastFailedHead: text("last_failed_head"),
+    // When the repository was last read anonymously to confirm its public wiki may be served.
+    visibilityCheckedAt: timestamp("visibility_checked_at", { withTimezone: true }),
   },
   (t) => [
     check("repos_visibility_ck", sql`${t.visibility} IN ('public', 'private')`),
     check("repos_stars_ck", sql`${t.stars} >= 0`),
+    // The public repositories due for a scheduled check, most overdue first.
+    index("repos_refresh_due_idx")
+      .on(t.refreshDueAt)
+      .where(sql`${t.refreshDueAt} IS NOT NULL`),
+    // The public wikis whose visibility is due to be checked, never-checked ones first.
+    index("repos_visibility_checked_idx")
+      .on(t.visibilityCheckedAt)
+      .where(sql`${t.visibility} = 'public' AND ${t.publishedRevisionId} IS NOT NULL`),
     // A public wiki is looked up by name, case-insensitively as GitHub matches
     // names (src/wiki/serving.ts). full_name is not unique: a renamed
     // repository keeps its old name until a Refresh records the new one.
@@ -63,11 +82,34 @@ export const workspaceRepos = pgTable(
     // org-scoped published pointer for private repos; no FK (circular)
     publishedRevisionId: uuid("published_revision_id"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    // A private repository's scheduled refresh, which only an admin sets: every this many hours
+    // (null: off), when it is next due (null exactly when off), its last check and the head seen
+    // then, the head whose scheduled Generation failed, and why the schedule stopped by itself
+    // (null while it runs). src/refresh owns these columns.
+    refreshIntervalHours: integer("refresh_interval_hours"),
+    refreshDueAt: timestamp("refresh_due_at", { withTimezone: true }),
+    lastCheckedAt: timestamp("last_checked_at", { withTimezone: true }),
+    lastCheckedHead: text("last_checked_head"),
+    lastFailedHead: text("last_failed_head"),
+    refreshPausedReason: text("refresh_paused_reason"),
+    refreshSetBy: text("refresh_set_by"),
+    refreshSetAt: timestamp("refresh_set_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("workspace_repos_org_repo_uq").on(t.orgId, t.repoId),
     check("workspace_repos_status_ck", sql`${t.status} IN ('active', 'broken')`),
     check("workspace_repos_org_id_ck", sql`${t.orgId} <> ''`),
+    check("workspace_repos_refresh_interval_ck", sql`${t.refreshIntervalHours} BETWEEN 1 AND 2160`),
+    check(
+      "workspace_repos_refresh_due_ck",
+      sql`(${t.refreshIntervalHours} IS NULL) = (${t.refreshDueAt} IS NULL)`,
+    ),
+    // The private schedules due to run, read across Organizations by due_private_refreshes.
+    index("workspace_repos_refresh_due_idx")
+      .on(t.refreshDueAt)
+      .where(
+        sql`${t.refreshIntervalHours} IS NOT NULL AND ${t.refreshPausedReason} IS NULL AND ${t.status} = 'active'`,
+      ),
   ],
 );
 
@@ -103,6 +145,10 @@ export const wikiRevisions = pgTable(
     // own ("org"), written each time it is claimed. What Clavis's key spent on wikis is summed
     // from the token_usage of the rows that say "platform", and of every public row.
     keySource: text("key_source", { enum: ["platform", "org"] }),
+    // Whether the scheduled refresh's own daily cap pays for this public revision rather than the
+    // cap that members' adds and Refreshes share. Set when the revision is first claimed; always
+    // false for a private revision, which its Organization's budget pays for.
+    scheduleBudget: boolean("schedule_budget").notNull().default(false),
     failureReason: text("failure_reason"),
     /** The pipeline step that failed; failure_reason holds what went wrong. */
     failedStep: text("failed_step"),
@@ -148,6 +194,7 @@ export const wikiRevisions = pgTable(
     ),
     check("wiki_revisions_org_id_ck", sql`${t.orgId} <> ''`),
     check("wiki_revisions_key_source_ck", sql`${t.keySource} IN ('platform', 'org')`),
+    check("wiki_revisions_schedule_budget_ck", sql`NOT ${t.scheduleBudget} OR ${t.orgId} IS NULL`),
   ],
 );
 
@@ -402,9 +449,9 @@ export const generationRuns = pgTable(
     // A plain FK with no org_key mirror: a run belongs to its Organization even when
     // the revision it produced, or found already published, is a public one.
     revisionId: uuid("revision_id").references(() => wikiRevisions.id),
-    trigger: text("trigger", { enum: ["add", "refresh"] }).notNull(),
-    /** The user whose add or Refresh started the run. */
-    triggeredBy: text("triggered_by").notNull(),
+    trigger: text("trigger", { enum: ["add", "refresh", "scheduled"] }).notNull(),
+    /** The user whose add or Refresh started the run; null for a scheduled run, which has none. */
+    triggeredBy: text("triggered_by"),
     /** The Temporal execution, "<workflowId>/<runId>": the same string as the claimant. */
     workflowId: text("workflow_id").notNull(),
     status: text("status", { enum: ["running", "succeeded", "failed", "cache_hit"] }).notNull(),
@@ -431,12 +478,52 @@ export const generationRuns = pgTable(
     index("generation_runs_repo_finished_idx")
       .on(t.orgId, t.repoId, sql`coalesce(${t.finishedAt}, ${t.createdAt})`, t.id)
       .where(sql`${t.status} <> 'running'`),
-    check("generation_runs_trigger_ck", sql`${t.trigger} IN ('add', 'refresh')`),
+    check("generation_runs_trigger_ck", sql`${t.trigger} IN ('add', 'refresh', 'scheduled')`),
+    check(
+      "generation_runs_triggered_by_ck",
+      sql`(${t.triggeredBy} IS NULL) = (${t.trigger} = 'scheduled')`,
+    ),
     check(
       "generation_runs_status_ck",
       sql`${t.status} IN ('running', 'succeeded', 'failed', 'cache_hit')`,
     ),
     check("generation_runs_org_id_ck", sql`${t.orgId} <> ''`),
+  ],
+);
+
+/**
+ * One attempt by the Platform to refresh a public wiki on its schedule: the run of a Generation
+ * that belongs to no Organization, so no Organization's quota counts it, and its cost is held to
+ * the scheduled refresh's own daily cap (wiki_revisions.schedule_budget). Not under RLS: it holds
+ * no Organization's data, as `repos` does not.
+ */
+export const platformRefreshRuns = pgTable(
+  "platform_refresh_runs",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    repoId: uuid("repo_id")
+      .notNull()
+      .references(() => repos.id),
+    revisionId: uuid("revision_id").references(() => wikiRevisions.id),
+    commitSha: text("commit_sha").notNull(),
+    /** The Temporal execution, "<workflowId>/<runId>": the same string as the claimant. */
+    workflowId: text("workflow_id").notNull(),
+    status: text("status", { enum: ["running", "succeeded", "failed", "cache_hit"] }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    // Why a failed run failed: @clavis/shared's RunFailure, as on generation_runs.
+    failure: jsonb("failure"),
+  },
+  (t) => [
+    // At most one running row per execution, as generation_runs_running_uq.
+    uniqueIndex("platform_refresh_runs_running_uq")
+      .on(t.workflowId)
+      .where(sql`${t.status} = 'running'`),
+    index("platform_refresh_runs_repo_created_idx").on(t.repoId, t.createdAt),
+    check(
+      "platform_refresh_runs_status_ck",
+      sql`${t.status} IN ('running', 'succeeded', 'failed', 'cache_hit')`,
+    ),
   ],
 );
 

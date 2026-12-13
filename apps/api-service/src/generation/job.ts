@@ -4,8 +4,8 @@
 import type { ModelRef } from "../llm/models.js";
 import type { OutlinePageKind } from "../wiki/types.js";
 
-/** What started a Generation: adding the repository, or a user's Refresh. */
-export type RunTrigger = "add" | "refresh";
+/** What started a Generation: adding the repository, a member's Refresh, or a private schedule. */
+export type RunTrigger = "add" | "refresh" | "scheduled";
 
 /** The generateWiki workflow's argument, as the API (or the queue, queuedGeneration) starts it. */
 export interface GenerateWikiInput {

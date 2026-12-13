@@ -14,7 +14,7 @@ import { WIKI_SLUG, WIKI_SLUG_MAX_LENGTH, citation } from "./wiki.js";
 
 const id = z.string().min(1);
 const timestamp = z.iso.datetime();
-const runTrigger = z.enum(["add", "refresh"]);
+const runTrigger = z.enum(["add", "refresh", "scheduled"]);
 const visibility = z.enum(["public", "private"]);
 const wikiSlug = z.string().max(WIKI_SLUG_MAX_LENGTH).regex(WIKI_SLUG);
 

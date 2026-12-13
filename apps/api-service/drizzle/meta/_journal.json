@@ -134,6 +134,13 @@
       "when": 1795710657692,
       "tag": "0018_key_source_and_spend_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797196934754,
+      "tag": "0019_scheduled_refresh",
+      "breakpoints": true
     }
   ]
 }

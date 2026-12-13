@@ -24,7 +24,7 @@ type Running = NonNullable<GenerationStatus["running"]>;
 type Outcome = "published" | "cache_hit" | "failed";
 
 function running(run: Running): GenerationSummary {
-  const title = run.trigger === "refresh" ? "Refreshing the wiki" : "Generating the wiki";
+  const title = run.trigger === "add" ? "Generating the wiki" : "Refreshing the wiki";
   const when = { label: "Started", at: run.startedAt };
   if (run.phase === "pages" && run.pagesDone !== null && run.pagesTotal !== null) {
     return {

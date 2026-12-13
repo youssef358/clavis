@@ -70,7 +70,7 @@ describe("generation job types", () => {
       pageConcurrency: 4,
     } satisfies GenerationJob;
 
-    expectTypeOf<RunTrigger>().toEqualTypeOf<"add" | "refresh">();
+    expectTypeOf<RunTrigger>().toEqualTypeOf<"add" | "refresh" | "scheduled">();
     expectTypeOf<PreflightResult["kind"]>().toEqualTypeOf<"cache_hit" | "busy" | "generate">();
     expectTypeOf<OutlineSummary["pages"][number]["kind"]>().toEqualTypeOf<OutlinePageKind>();
     expectTypeOf<FailureInfo["detail"]>().toEqualTypeOf<string | null>();
