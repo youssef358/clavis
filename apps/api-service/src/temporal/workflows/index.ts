@@ -26,6 +26,8 @@ import type { Activities } from "../activities.js";
 // The queue of requests that found a Generation running: a workflow of its own, registered
 // with this one (the worker loads this directory's index).
 export { generationRequested, queuedGeneration } from "./queued-generation.js";
+// The hourly tick of the scheduled refresh, which starts generateWiki as a child.
+export { dispatchRefresh } from "./dispatch-refresh.js";
 
 /**
  * The failure types activities throw (src/generation/failures.ts). Workflow

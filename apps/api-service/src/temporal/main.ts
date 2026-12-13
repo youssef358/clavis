@@ -13,10 +13,13 @@ const { createMermaidValidator } = await import("../generation/mermaid/validator
 const { createOpenRouterModelFactory } = await import("../llm/models.js");
 const { createBedrockModelFactory } = await import("../llm/bedrock.js");
 const { createActivities } = await import("./activities.js");
+const { createDispatchActivities } = await import("./dispatch-activities.js");
+const { ensureRefreshSchedule } = await import("./schedule.js");
 const { TASK_QUEUE } = await import("./ids.js");
 const { createRedactingLogger } = await import("./logger.js");
 const { drainOnSignals, runWorker } = await import("./worker.js");
 const { Runtime } = await import("@temporalio/worker");
+const { Client, Connection } = await import("@temporalio/client");
 
 const config = parseWorkerConfig(process.env);
 
@@ -38,10 +41,11 @@ const mermaid = await createMermaidValidator();
 const platform = config.llm.platform;
 console.log(`worker: ${platformKeyLine(platform)}`);
 
+const github = createGithubClient(config.githubApp);
 const activities = createActivities({
   db,
   config,
-  github: createGithubClient(config.githubApp),
+  github,
   repoCache,
   modelFactory: createOpenRouterModelFactory(),
   ...(platform.provider === "bedrock"
@@ -50,6 +54,28 @@ const activities = createActivities({
   mermaid,
   gitUrlFor: githubGitUrl,
 });
+
+const dispatchActivities = createDispatchActivities({
+  db,
+  config,
+  github,
+  repoCache,
+  gitUrlFor: githubGitUrl,
+});
+
+// The hourly Schedule of the scheduled refresh, brought to this build's definition. A worker
+// that cannot reach it still generates; the next start-up tries again.
+try {
+  const connection = await Connection.connect({ address: config.temporalAddress });
+  try {
+    const outcome = await ensureRefreshSchedule(new Client({ connection }).schedule);
+    console.log(`worker: scheduled refresh ${outcome}, one tick started`);
+  } finally {
+    await connection.close();
+  }
+} catch (error) {
+  console.error("worker: could not set up the scheduled refresh's Schedule", error);
+}
 
 // SIGINT and SIGTERM drain the worker; a repeated signal does not cut the
 // drain short (drainOnSignals says why).
@@ -60,7 +86,7 @@ drainOnSignals(shutdown, {
 
 console.log(`worker: starting on task queue "${TASK_QUEUE}" at ${config.temporalAddress}`);
 try {
-  await runWorker(config, activities, { signal: shutdown.signal });
+  await runWorker(config, { ...activities, ...dispatchActivities }, { signal: shutdown.signal });
 } finally {
   stopSweeper();
   // Settled together, so a validator that fails to close neither leaves the

@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import type { WorkerConfig } from "../config.js";
 import type { Activities } from "./activities.js";
+import type { DispatchActivities } from "./dispatch-activities.js";
 import { TASK_QUEUE } from "./ids.js";
 
 /**
@@ -55,7 +56,7 @@ export interface RunWorkerOptions {
  */
 export async function runWorker(
   config: WorkerConfig,
-  activities: Activities,
+  activities: Activities & Partial<DispatchActivities>,
   opts: RunWorkerOptions = {},
 ): Promise<void> {
   const connection =

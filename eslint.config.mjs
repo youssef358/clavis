@@ -218,12 +218,19 @@ export default tseslint.config(
                         "notifications",
                         "source",
                         "refresh",
+                        // The scheduled refresh runs a Refresh's checks before it generates.
+                        "repos",
                       ],
                     },
                   },
                   { file: { categories: "config" } },
                 ],
               },
+            },
+            // The Schedule names its workflow by the registered name, typed by the workflow.
+            {
+              from: { element: { type: "temporal" } },
+              allow: { to: { element: { type: "workflows" } }, dependency: { kind: "type" } },
             },
             // HTTP handlers call modules; they never query tables themselves.
             // llm: the LLM Configuration routes (src/llm/models.ts does not
