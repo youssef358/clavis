@@ -120,6 +120,36 @@ export const wikiSummary = z.strictObject({
   scope: z.enum(["public", "org"]),
 });
 
+/** The longest interval an Organization may set for a private schedule: 90 days, in hours. */
+export const REFRESH_INTERVAL_HOURS_MAX = 2160;
+
+/** How often a private schedule checks its repository, or null for no schedule. */
+const refreshIntervalHours = z.int().min(1).max(REFRESH_INTERVAL_HOURS_MAX).nullable();
+
+/** The body of PUT /api/orgs/:orgId/repos/:repoId/refresh-schedule. */
+export const refreshScheduleInput = z.strictObject({ intervalHours: refreshIntervalHours });
+
+/**
+ * How a repository's wiki is refreshed without anyone asking. A public repository's is
+ * Clavis's own, every 7 days, the same for every Organization. A private one's is the
+ * Organization's: off (no interval), or every `intervalHours`, until it pauses for a reason an
+ * admin reads and clears by resuming it.
+ */
+export const refreshSchedule = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("public"),
+    nextDueAt: timestamp.nullable(),
+    lastCheckedAt: timestamp.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("private"),
+    intervalHours: refreshIntervalHours,
+    nextDueAt: timestamp.nullable(),
+    lastCheckedAt: timestamp.nullable(),
+    pausedReason: z.string().min(1).nullable(),
+  }),
+]);
+
 /** One repository of a Workspace, with what is served and how its Generation is going. */
 export const workspaceRepo = z.strictObject({
   repoId: id,
@@ -129,6 +159,7 @@ export const workspaceRepo = z.strictObject({
   status: z.enum(["active", "broken"]),
   wiki: wikiSummary.nullable(),
   generation: generationStatus,
+  refreshSchedule,
 });
 
 export const workspaceRepoList = z.strictObject({ repos: z.array(workspaceRepo) });
@@ -288,6 +319,8 @@ export type RunFailure = z.infer<typeof runFailure>;
 export type GenerationStatus = z.infer<typeof generationStatus>;
 export type WikiSummary = z.infer<typeof wikiSummary>;
 export type WorkspaceRepo = z.infer<typeof workspaceRepo>;
+export type RefreshSchedule = z.infer<typeof refreshSchedule>;
+export type RefreshScheduleInput = z.infer<typeof refreshScheduleInput>;
 export type WorkspaceRepoList = z.infer<typeof workspaceRepoList>;
 export type WorkspaceRepoName = z.infer<typeof workspaceRepoName>;
 export type RepoAdded = z.infer<typeof repoAdded>;

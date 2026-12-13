@@ -81,6 +81,19 @@ export function notice(
   };
 }
 
+/** A schedule that matches the repository's visibility: the Platform's, or an Organization's, off. */
+function scheduleFor(visibility: WorkspaceRepo["visibility"]): WorkspaceRepo["refreshSchedule"] {
+  return visibility === "public"
+    ? { kind: "public", nextDueAt: null, lastCheckedAt: null }
+    : {
+        kind: "private",
+        intervalHours: null,
+        nextDueAt: null,
+        lastCheckedAt: null,
+        pausedReason: null,
+      };
+}
+
 export function repo(fields: Partial<WorkspaceRepo> = {}): WorkspaceRepo {
   return workspaceRepo.parse({
     repoId: REPO_IDS.is,
@@ -90,6 +103,7 @@ export function repo(fields: Partial<WorkspaceRepo> = {}): WorkspaceRepo {
     status: "active",
     wiki: { revisionId: "rev_1", commitSha: "4fd3b9a1c2", publishedAt: T0, scope: "public" },
     generation: status({ lastFinished: finished("succeeded") }),
+    refreshSchedule: scheduleFor(fields.visibility ?? "public"),
     ...fields,
   });
 }
