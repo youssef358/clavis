@@ -29,21 +29,38 @@ export function notificationHref(view: NotificationView): string {
   return repoPagePath(view.payload.repoFullName);
 }
 
+/** Why a private schedule paused, by the reason the dispatcher recorded. */
+const PAUSE_REASONS: Record<string, string> = {
+  source_unavailable: "Clavis can no longer read the repository",
+  repo_too_large: "the repository is now too large to document",
+  repo_replaced: "its name now belongs to another repository",
+};
+
 /**
  * What happened, in words. A failure adds the sentence the worker wrote for the member, which
- * is never a provider's response body (the payload has no room for one).
+ * is never a provider's response body (the payload has no room for one). A run a private
+ * schedule started says so first.
  */
 export function notificationText(view: NotificationView): string {
-  const { repoFullName, outcome, failure } = view.payload;
+  if (view.type === "refresh.schedule_paused") {
+    const { repoFullName, reason } = view.payload;
+    const why = PAUSE_REASONS[reason];
+    const resume = "An admin can resume it on the repository's page.";
+    return why === undefined
+      ? `Automatic refresh of ${repoFullName} is paused. ${resume}`
+      : `Automatic refresh of ${repoFullName} is paused: ${why}. ${resume}`;
+  }
+  const { repoFullName, outcome, failure, trigger } = view.payload;
+  const wiki = trigger === "scheduled" ? `Scheduled refresh: the wiki of` : "The wiki of";
   switch (outcome) {
     case "published":
-      return `The wiki of ${repoFullName} was published.`;
+      return `${wiki} ${repoFullName} was published.`;
     case "cache_hit":
-      return `The wiki of ${repoFullName} is already up to date.`;
+      return `${wiki} ${repoFullName} is already up to date.`;
     case "failed": {
       // The shared schema guarantees a failure here; the fallback only satisfies the type.
       const reason = failure?.message ?? "The Generation failed.";
-      return `The wiki of ${repoFullName} could not be generated. ${reason}`;
+      return `${wiki} ${repoFullName} could not be generated. ${reason}`;
     }
   }
 }

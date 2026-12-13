@@ -27,6 +27,18 @@ export const FAILURE_TYPE = {
   outlineTooFewPages: "OutlineTooFewPages",
 } as const;
 
+/** The daily limits a Generation can be refused for: retried later, never the member's error. */
+const LIMIT_REASONS: ReadonlySet<string> = new Set<UserFixableReason>([
+  "quota_exceeded",
+  "public_wikis_cap_reached",
+  "private_wikis_budget_spent",
+]);
+
+/** Whether a failure is a refusal for one of the daily limits. */
+export function isLimitRefusal(reason: string): boolean {
+  return LIMIT_REASONS.has(reason);
+}
+
 export type UserFixableReason =
   | LlmUserFixableCode
   | "llm_config_missing"

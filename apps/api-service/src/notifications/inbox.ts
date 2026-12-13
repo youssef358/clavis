@@ -1,4 +1,5 @@
 import {
+  GENERATION_NOTIFICATION_TYPES,
   notificationView,
   type GenerationStatus,
   type NotificationList,
@@ -189,7 +190,11 @@ export type RepoNotice = NonNullable<GenerationStatus["lastNotice"]>;
 /** The repository a notification is about, as its payload names it. */
 const aboutRepoId = sql<string>`${notifications.payload} ->> 'repoId'`;
 
-function noticeOf(view: NotificationView): RepoNotice {
+/** Only a notification about a Generation is a repository's notice; a paused schedule is not. */
+const aboutGeneration = inArray(notifications.type, [...GENERATION_NOTIFICATION_TYPES]);
+
+function noticeOf(view: NotificationView): RepoNotice | null {
+  if (view.type === "refresh.schedule_paused") return null;
   return { notificationId: view.id, createdAt: view.createdAt, payload: view.payload };
 }
 
@@ -203,7 +208,7 @@ async function olderRepoNotice(
   repoId: string,
   after: TimePosition | null,
 ): Promise<RepoNotice | null> {
-  const aboutRepo = and(ownedBy(target), sql`${aboutRepoId} = ${repoId}`);
+  const aboutRepo = and(ownedBy(target), aboutGeneration, sql`${aboutRepoId} = ${repoId}`);
   for (;;) {
     const rows = await selectRows(
       tx,
@@ -212,7 +217,8 @@ async function olderRepoNotice(
     );
     for (const row of rows) {
       const view = toView(row);
-      if (view) return noticeOf(view);
+      const notice = view ? noticeOf(view) : null;
+      if (notice) return notice;
     }
     const last = rows.at(-1);
     if (rows.length < NOTICE_SCAN_BATCH || !last) return null;
@@ -249,7 +255,7 @@ export async function latestRepoNotices(
         createdAtExact,
       })
       .from(notifications)
-      .where(and(ownedBy(target), inArray(aboutRepoId, repoIds)))
+      .where(and(ownedBy(target), aboutGeneration, inArray(aboutRepoId, repoIds)))
       .orderBy(aboutRepoId, desc(notifications.createdAt), desc(notifications.id));
     for (const row of newest) {
       const view = toView(row);

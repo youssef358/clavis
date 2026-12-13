@@ -1422,6 +1422,70 @@ describe("generation pipeline", () => {
     ]);
   }, 60_000);
 
+  it("tells every member how a scheduled run ended, naming the schedule", async () => {
+    const repo = await addRepo("scheduled-twice");
+    const scheduled = { orgId: ORG, repoId: repo.repoId, trigger: "scheduled" as const };
+
+    const published = await runWorkflow(
+      activitiesWith(() => routedModel(wikiRoute())),
+      scheduled,
+    );
+    const pushed = repoWithHistory([
+      FILES,
+      { "src/store.ts": "export const store = new Map<string, number>();\n" },
+    ]);
+    remotes.set(repo.fullName, pushed.url);
+    const thin = { pages: OUTLINE.pages.filter((page) => page.slug !== "storage") };
+    const failed = await runWorkflow(
+      activitiesWith(() => routedModel(() => ({ text: JSON.stringify(thin) }))),
+      scheduled,
+    );
+
+    expect([published.outcome, failed.outcome]).toEqual(["published", "failed"]);
+    expect(
+      await query(
+        sql`SELECT user_id, type, payload->>'trigger' AS trigger FROM notifications
+            WHERE payload->>'repoId' = ${repo.repoId} ORDER BY created_at, user_id`,
+      ),
+    ).toEqual([
+      { user_id: USER, type: "generation.succeeded", trigger: "scheduled" },
+      { user_id: COLLEAGUE, type: "generation.succeeded", trigger: "scheduled" },
+      { user_id: USER, type: "generation.failed", trigger: "scheduled" },
+      { user_id: COLLEAGUE, type: "generation.failed", trigger: "scheduled" },
+    ]);
+    expect(
+      await query(
+        sql`SELECT trigger, triggered_by FROM generation_runs
+            WHERE repo_id = ${repo.repoId} ORDER BY created_at`,
+      ),
+    ).toEqual([
+      { trigger: "scheduled", triggered_by: null },
+      { trigger: "scheduled", triggered_by: null },
+    ]);
+  }, 60_000);
+
+  it("tells nobody when a scheduled run is refused for a daily limit", async () => {
+    const repo = await addRepo("scheduled-quota");
+    const noQuota: WorkerConfig = {
+      ...config,
+      guardrails: { ...config.guardrails, maxGenerationsPerOrgPerDay: 0 },
+    };
+
+    const result = await runWorkflow(
+      activitiesWith(() => routedModel(wikiRoute()), noQuota),
+      {
+        orgId: ORG,
+        repoId: repo.repoId,
+        trigger: "scheduled",
+      },
+    );
+
+    expect(result.outcome).toBe("failed");
+    expect(result.failure?.reason).toBe("quota_exceeded");
+    expect(await notificationsFor(repo.repoId)).toEqual([]);
+    expect(await runStatuses(repo.repoId)).toEqual([]);
+  }, 60_000);
+
   it("publishes nothing when the revision fails validation", async () => {
     const repo = await addRepo("empty-page");
     // The model leaves one page with nothing but its heading.

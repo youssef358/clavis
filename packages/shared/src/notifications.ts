@@ -5,9 +5,18 @@ import { z } from "zod";
  * free text in the database, so this list is the one place the set is defined:
  * the worker writes these names and the web app renders by them.
  */
-export const NOTIFICATION_TYPES = ["generation.succeeded", "generation.failed"] as const;
+export const NOTIFICATION_TYPES = [
+  "generation.succeeded",
+  "generation.failed",
+  "refresh.schedule_paused",
+] as const;
 
 export type NotificationType = (typeof NOTIFICATION_TYPES)[number];
+
+/** The types that tell how a Generation ended, whose payload is generationNotificationPayload. */
+export const GENERATION_NOTIFICATION_TYPES = ["generation.succeeded", "generation.failed"] as const;
+
+export type GenerationNotificationType = (typeof GENERATION_NOTIFICATION_TYPES)[number];
 
 /**
  * Why a Generation failed, in words a member can act on. `reason` is a stable
@@ -40,6 +49,8 @@ export const generationNotificationPayload = z
     revisionId: z.string().min(1).nullable(),
     outcome: z.enum(["published", "cache_hit", "failed"]),
     failure: generationFailure.nullable(),
+    /** Set only for a run a private schedule started, which no member asked for. */
+    trigger: z.literal("scheduled").optional(),
   })
   .superRefine((payload, ctx) => {
     if (payload.outcome === "failed") {
@@ -69,3 +80,17 @@ export const generationNotificationPayload = z
   });
 
 export type GenerationNotificationPayload = z.infer<typeof generationNotificationPayload>;
+
+/**
+ * The payload of `refresh.schedule_paused`: a private repository's automatic refresh stopped
+ * because the dispatcher can no longer refresh it, and an admin must act before it resumes.
+ * `reason` is a stable code (`source_unavailable`, `repo_too_large`, `repo_replaced`). Strict, as
+ * the generation payload is.
+ */
+export const schedulePausedPayload = z.strictObject({
+  repoId: z.string().min(1),
+  repoFullName: z.string().min(1),
+  reason: z.string().min(1),
+});
+
+export type SchedulePausedPayload = z.infer<typeof schedulePausedPayload>;

@@ -20,6 +20,20 @@ export async function isMember(db: Db, userId: string, orgId: string): Promise<b
 }
 
 /**
+ * Every member of the Organization now, by user id, in a stable order: who is
+ * told about a run no member asked for. Read when that run ends, so a member
+ * who joined meanwhile is told and one who left is not.
+ */
+export async function orgMemberIds(db: Db, orgId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: member.userId })
+    .from(member)
+    .where(eq(member.organizationId, orgId))
+    .orderBy(member.userId);
+  return rows.map((row) => row.userId);
+}
+
+/**
  * The user's role in the organization, or null when they are not a member. An
  * account has one membership (member_user_uq) and one of two roles
  * (member_role_ck), so this is one row's one value.

@@ -1678,3 +1678,72 @@ describe("runPreflight — the Platform's scheduled refresh of a public wiki", (
     expect(await workspaceStatus(ORG_A, repoId)).toBe("active");
   });
 });
+
+describe("runPreflight — a run of a private schedule", () => {
+  function scheduledInput(orgId: string, repoId: string, runId: string = randomUUID()) {
+    return {
+      orgId,
+      repoId,
+      trigger: "scheduled" as const,
+      workflowId: `generate-wiki:${orgId}:${repoId}`,
+      runId,
+    };
+  }
+
+  function recipientsOf(orgId: string, repoId: string) {
+    return withOrgContext(db, orgId, (tx) =>
+      tx
+        .select({ userId: notifications.userId, payload: notifications.payload })
+        .from(notifications)
+        .where(sql`${notifications.payload} ->> 'repoId' = ${repoId}`)
+        .orderBy(asc(notifications.userId)),
+    );
+  }
+
+  it("records a run with no member that counts toward the Organization's quota", async () => {
+    privateOnGithub("7001", "scheduled/run");
+    grants.get("inst-a")!.add("scheduled/run");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "7001",
+      fullName: "scheduled/run",
+      visibility: "private",
+    });
+    const before = await countRecentRuns(db, ORG_A);
+
+    const job = jobOf(await runPreflight(deps(), scheduledInput(ORG_A, repoId)));
+
+    expect(job).toMatchObject({ orgId: ORG_A, userId: null, trigger: "scheduled" });
+    expect(job).not.toHaveProperty("requestedBy");
+    const [run] = await withOrgContext(db, ORG_A, (tx) =>
+      tx
+        .select({ trigger: generationRuns.trigger, triggeredBy: generationRuns.triggeredBy })
+        .from(generationRuns)
+        .where(eq(generationRuns.id, job.runId)),
+    );
+    expect(run).toEqual({ trigger: "scheduled", triggeredBy: null });
+    expect(await countRecentRuns(db, ORG_A)).toBe(before + 1);
+    expect(await recipientsOf(ORG_A, repoId)).toEqual([]);
+  });
+
+  it("tells every member of the Organization about a cache hit, naming the schedule", async () => {
+    privateOnGithub("7002", "scheduled/cached");
+    grants.get("inst-a")!.add("scheduled/cached");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "7002",
+      fullName: "scheduled/cached",
+      visibility: "private",
+    });
+    const job = jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+    await publish(job);
+    await finishRun(db, { orgId: ORG_A, runId: job.runId, status: "succeeded", revisionId: null });
+
+    const result = await runPreflight(deps(), scheduledInput(ORG_A, repoId));
+
+    expect(result).toEqual({ kind: "cache_hit", revisionId: job.revisionId });
+    const told = await recipientsOf(ORG_A, repoId);
+    expect(told.map((row) => row.userId)).toEqual([COLLEAGUE, USER].sort());
+    for (const row of told) {
+      expect(row.payload).toMatchObject({ outcome: "cache_hit", trigger: "scheduled" });
+    }
+  });
+});

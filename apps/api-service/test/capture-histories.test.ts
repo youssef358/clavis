@@ -11,7 +11,11 @@ import { createRepoCache, type RepoCache } from "../src/clone/repo-cache.js";
 import { parseWorkerConfig, type WorkerConfig } from "../src/config.js";
 import { withOrgContext, type Db } from "../src/db/client.js";
 import { repos, workspaceRepos } from "../src/db/schema.js";
-import type { GenerateWikiResult, PreflightResult, RunTrigger } from "../src/generation/job.js";
+import type {
+  GenerateWikiResult,
+  MemberGenerationInput,
+  PreflightResult,
+} from "../src/generation/job.js";
 import {
   createMermaidValidator,
   type MermaidValidator,
@@ -265,7 +269,10 @@ describe.skipIf(LABEL === "")("capture generateWiki histories", () => {
   async function run(
     repoId: string,
     activities: Activities,
-    options: { trigger?: RunTrigger; whileRunning?: () => Promise<void> } = {},
+    options: {
+      trigger?: MemberGenerationInput["trigger"];
+      whileRunning?: () => Promise<void>;
+    } = {},
   ): Promise<{ workflowId: string; result: GenerateWikiResult }> {
     const worker = await Worker.create({
       connection: env.nativeConnection,

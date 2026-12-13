@@ -168,8 +168,8 @@ export interface NewRun {
   orgId: string;
   repoId: string;
   trigger: RunTrigger;
-  /** The member who added or refreshed the repository. */
-  triggeredBy: string;
+  /** The member who added or refreshed the repository; null for a scheduled run. */
+  triggeredBy: string | null;
   /** The Temporal execution, `<workflowId>/<runId>`: the same string as the claimant. */
   workflowId: string;
   status: "running" | "cache_hit";

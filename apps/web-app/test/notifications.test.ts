@@ -1,4 +1,8 @@
-import { notificationView, type NotificationView } from "@clavis/shared";
+import {
+  notificationView,
+  type GenerationNotificationView,
+  type NotificationView,
+} from "@clavis/shared";
 import { describe, expect, it } from "vitest";
 import { llmConfigPath } from "@/lib/llm-config";
 import {
@@ -16,7 +20,8 @@ const REPO_ID = "6f1c2a4e-1d1b-4c55-9a0e-6a7f1f0f3b21";
 
 /** A notification as the inbox sends it, checked against the shared contract. */
 function notification(
-  payload: Partial<NotificationView["payload"]> & Pick<NotificationView["payload"], "outcome">,
+  payload: Partial<GenerationNotificationView["payload"]> &
+    Pick<GenerationNotificationView["payload"], "outcome">,
 ): NotificationView {
   const failed = payload.outcome === "failed";
   return notificationView.parse({
@@ -60,6 +65,52 @@ describe("notificationText", () => {
       "The wiki of acme/api could not be generated. OpenRouter rejected the API key: it is " +
         "missing, invalid, expired or revoked.",
     );
+  });
+});
+
+describe("notificationText for the automatic refresh", () => {
+  it("names a run a private schedule started as a scheduled refresh", () => {
+    expect(notificationText(notification({ outcome: "published", trigger: "scheduled" }))).toBe(
+      "Scheduled refresh: the wiki of acme/api was published.",
+    );
+    expect(notificationText(notification({ outcome: "cache_hit", trigger: "scheduled" }))).toBe(
+      "Scheduled refresh: the wiki of acme/api is already up to date.",
+    );
+    const failed = notification({
+      outcome: "failed",
+      trigger: "scheduled",
+      failure: { kind: "system", reason: "busy_timeout", message: "It timed out." },
+    });
+    expect(notificationText(failed)).toBe(
+      "Scheduled refresh: the wiki of acme/api could not be generated. It timed out.",
+    );
+  });
+
+  it("says why a private schedule paused, and that an admin can resume it", () => {
+    const paused = (reason: string) =>
+      notificationView.parse({
+        id: "5d1c0a52-55d5-4a8f-8f50-0c9f5a1e7d10",
+        type: "refresh.schedule_paused",
+        payload: { repoId: REPO_ID, repoFullName: "acme/api", reason },
+        readAt: null,
+        createdAt: "2026-11-08T10:15:30.000Z",
+      });
+    expect(notificationText(paused("source_unavailable"))).toBe(
+      "Automatic refresh of acme/api is paused: Clavis can no longer read the repository. " +
+        "An admin can resume it on the repository's page.",
+    );
+    expect(notificationText(paused("repo_too_large"))).toBe(
+      "Automatic refresh of acme/api is paused: the repository is now too large to document. " +
+        "An admin can resume it on the repository's page.",
+    );
+    expect(notificationText(paused("repo_replaced"))).toBe(
+      "Automatic refresh of acme/api is paused: its name now belongs to another repository. " +
+        "An admin can resume it on the repository's page.",
+    );
+    expect(notificationText(paused("something_new"))).toBe(
+      "Automatic refresh of acme/api is paused. An admin can resume it on the repository's page.",
+    );
+    expect(notificationHref(paused("repo_replaced"))).toBe("/repos/acme/api");
   });
 });
 

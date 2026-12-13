@@ -17,7 +17,7 @@ import type { RevisionIdentity } from "../wiki/types.js";
 import { FAILURE_TYPE, publicWikisQuotaExceeded, userFixable } from "./failures.js";
 import type { GenerateWikiInput, GenerationJob, PreflightResult } from "./job.js";
 import { runPlatformPreflight } from "./platform-preflight.js";
-import { membersToNotify } from "./requesters.js";
+import { generationRecipients } from "./requesters.js";
 import {
   closeTimedOutRuns,
   countRecentPublicRuns,
@@ -134,7 +134,10 @@ export async function runPreflight(
 ): Promise<PreflightResult> {
   if ("platform" in input) return runPlatformPreflight(deps, input);
   const { db, config } = deps;
-  const { orgId, repoId, trigger, userId } = input;
+  const { orgId, repoId, trigger } = input;
+  // A run a private schedule started has no member: every member is told how it ends.
+  const userId = "userId" in input ? input.userId : null;
+  const requestedBy = "requestedBy" in input ? input.requestedBy : undefined;
   const execution = executionId(input.workflowId, input.runId);
 
   // Before anything below can refuse, so a run the execution timeout ended
@@ -220,7 +223,7 @@ export async function runPreflight(
       // knows its id: it stays generating until its lease runs out.
       await finishRun(db, { orgId, runId: activeRun, status: "cache_hit", revisionId });
     }
-    for (const member of membersToNotify(input)) {
+    for (const member of await generationRecipients(db, orgId, { trigger, userId, requestedBy })) {
       await notify(db, {
         orgId,
         userId: member,
@@ -231,6 +234,7 @@ export async function runPreflight(
           revisionId,
           outcome: "cache_hit",
           failure: null,
+          ...(trigger === "scheduled" ? { trigger } : {}),
         },
       });
     }
@@ -276,7 +280,7 @@ export async function runPreflight(
     repoId,
     repoFullName: repo.fullName,
     userId,
-    ...(input.requestedBy === undefined ? {} : { requestedBy: input.requestedBy }),
+    ...(requestedBy === undefined ? {} : { requestedBy }),
     trigger,
     revisionId: claim.revisionId,
     revisionOrgId: identity.orgId,

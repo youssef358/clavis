@@ -1,5 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { GenerationNotificationPayload, NotificationType } from "@clavis/shared";
+import type {
+  GenerationNotificationPayload,
+  GenerationNotificationType,
+  SchedulePausedPayload,
+} from "@clavis/shared";
 import { withOrgContext, type Db } from "../src/db/client.js";
 import { notifications } from "../src/db/schema.js";
 import type { FailureInfo } from "../src/generation/job.js";
@@ -128,6 +132,47 @@ describe("notify", () => {
     );
   });
 
+  it("records a paused schedule with its repository and reason, and refuses any other key", async () => {
+    const paused: SchedulePausedPayload = {
+      repoId: "repo-1",
+      repoFullName: "acme/api",
+      reason: "source_unavailable",
+    };
+    await notify(db, {
+      orgId: ORG_B,
+      userId: USER,
+      type: "refresh.schedule_paused",
+      payload: paused,
+    });
+
+    expect(await visibleTo(ORG_B)).toContainEqual(
+      expect.objectContaining({ type: "refresh.schedule_paused", payload: paused }),
+    );
+    await expectNothingWritten(
+      () =>
+        notify(db, {
+          orgId: ORG_A,
+          userId: USER,
+          type: "refresh.schedule_paused",
+          payload: { ...paused, outcome: "failed" } as SchedulePausedPayload,
+        }),
+      /outcome/,
+    );
+  });
+
+  it("records the scheduled trigger of a run a private schedule started", async () => {
+    await notify(db, {
+      orgId: ORG_A,
+      userId: USER,
+      type: "generation.succeeded",
+      payload: { ...published, trigger: "scheduled" },
+    });
+
+    expect(await visibleTo(ORG_A)).toContainEqual(
+      expect.objectContaining({ payload: { ...published, trigger: "scheduled" } }),
+    );
+  });
+
   it("rejects a notification type the product does not define", async () => {
     // What an untyped caller could send; the type system alone cannot stop it.
     const undefinedType: string = "generation.started";
@@ -136,7 +181,7 @@ describe("notify", () => {
         notify(db, {
           orgId: ORG_A,
           userId: USER,
-          type: undefinedType as NotificationType,
+          type: undefinedType as GenerationNotificationType,
           payload: published,
         }),
       /generation\.succeeded/,

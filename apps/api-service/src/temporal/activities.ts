@@ -9,6 +9,7 @@ import { repos } from "../db/schema.js";
 import { buildLlmsFullTxt, buildLlmsTxt } from "../generation/artifacts.js";
 import {
   FAILURE_TYPE,
+  isLimitRefusal,
   outlineTooFewPages,
   toActivityFailure,
   userFixable,
@@ -31,7 +32,7 @@ import {
 } from "../generation/outline.js";
 import { writePage, type WritePageInput } from "../generation/page-agent.js";
 import { runPreflight } from "../generation/preflight.js";
-import { membersToNotify } from "../generation/requesters.js";
+import { generationRecipients } from "../generation/requesters.js";
 import { executionId, findActiveRun, finishRun } from "../generation/runs.js";
 import { findRunningPlatformRun, finishPlatformRun } from "../refresh/platform-runs.js";
 import { validateRevisionContent } from "../generation/validate.js";
@@ -472,7 +473,7 @@ export function createActivities(deps: ActivityDeps) {
           status: "succeeded",
           revisionId: job.revisionId,
         });
-        for (const member of membersToNotify(job)) {
+        for (const member of await generationRecipients(db, orgId, job)) {
           await notify(db, {
             orgId,
             userId: member,
@@ -483,6 +484,7 @@ export function createActivities(deps: ActivityDeps) {
               revisionId: job.revisionId,
               outcome: "published",
               failure: null,
+              ...(job.trigger === "scheduled" ? { trigger: job.trigger } : {}),
             },
           });
         }
@@ -544,9 +546,13 @@ export function createActivities(deps: ActivityDeps) {
           await finishOrphanedRun(orgId, runFailure);
         }
         if ("platform" in generate) return;
+        const scheduled = generate.trigger === "scheduled";
+        // A schedule refused for a limit before any run started is tried again next hour;
+        // telling every member each time would fill the bell.
+        if (scheduled && job === null && isLimitRefusal(failure.reason)) return;
         const repoFullName =
           job?.repoFullName ?? (await findRepo(generate.repoId))?.fullName ?? generate.repoId;
-        for (const member of membersToNotify(generate)) {
+        for (const member of await generationRecipients(db, generate.orgId, generate)) {
           await notify(db, {
             orgId: generate.orgId,
             userId: member,
@@ -557,6 +563,7 @@ export function createActivities(deps: ActivityDeps) {
               revisionId: job?.revisionId ?? null,
               outcome: "failed",
               failure: { kind: failure.kind, reason: failure.reason, message: failure.message },
+              ...(scheduled ? { trigger: "scheduled" as const } : {}),
             },
           });
         }

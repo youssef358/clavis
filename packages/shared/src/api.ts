@@ -1,8 +1,9 @@
 import { z } from "zod";
 import {
-  NOTIFICATION_TYPES,
+  GENERATION_NOTIFICATION_TYPES,
   generationFailure,
   generationNotificationPayload,
+  schedulePausedPayload,
 } from "./notifications.js";
 import { WIKI_SLUG, WIKI_SLUG_MAX_LENGTH, citation } from "./wiki.js";
 
@@ -214,14 +215,14 @@ export const publicWikiList = z.strictObject({
 });
 
 /**
- * A notification as the inbox lists it. The payload is read through the
- * schema notify() writes with, and the type must agree with the outcome, as
- * notify() checks before it writes.
+ * A notification about a Generation as the inbox lists it. The payload is read
+ * through the schema notify() writes with, and the type must agree with the
+ * outcome, as notify() checks before it writes.
  */
-export const notificationView = z
+export const generationNotificationView = z
   .strictObject({
     id,
-    type: z.enum(NOTIFICATION_TYPES),
+    type: z.enum(GENERATION_NOTIFICATION_TYPES),
     payload: generationNotificationPayload,
     readAt: timestamp.nullable(),
     createdAt: timestamp,
@@ -236,6 +237,21 @@ export const notificationView = z
       });
     }
   });
+
+/** A paused private schedule as the inbox lists it. */
+export const schedulePausedNotificationView = z.strictObject({
+  id,
+  type: z.literal("refresh.schedule_paused"),
+  payload: schedulePausedPayload,
+  readAt: timestamp.nullable(),
+  createdAt: timestamp,
+});
+
+/** A notification as the inbox lists it, of any type; `type` says which payload it carries. */
+export const notificationView = z.union([
+  generationNotificationView,
+  schedulePausedNotificationView,
+]);
 
 export const notificationList = z.strictObject({
   notifications: z.array(notificationView),
@@ -283,6 +299,7 @@ export type WikiPageResponse = z.infer<typeof wikiPageResponse>;
 export type PublicWikiEntry = z.infer<typeof publicWikiEntry>;
 export type PublicWikiList = z.infer<typeof publicWikiList>;
 export type NotificationView = z.infer<typeof notificationView>;
+export type GenerationNotificationView = z.infer<typeof generationNotificationView>;
 export type NotificationList = z.infer<typeof notificationList>;
 export type LlmConfigView = z.infer<typeof llmConfigView>;
 export type LlmConfigInput = z.infer<typeof llmConfigInput>;

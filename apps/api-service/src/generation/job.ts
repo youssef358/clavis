@@ -11,7 +11,7 @@ export type RunTrigger = "add" | "refresh" | "scheduled";
 export interface MemberGenerationInput {
   orgId: string;
   repoId: string;
-  trigger: RunTrigger;
+  trigger: "add" | "refresh";
   /** The member who triggered it; notifications go to them. */
   userId: string;
   /**
@@ -30,13 +30,24 @@ export interface PlatformGenerationInput {
   repoId: string;
 }
 
+/**
+ * A run of an Organization's private schedule: no member asked for it, so every member is told
+ * how it ends, and it counts toward the Organization's quota and private budget as a Refresh does.
+ */
+export interface ScheduledGenerationInput {
+  orgId: string;
+  repoId: string;
+  trigger: "scheduled";
+}
+
 /** The generateWiki workflow's argument. */
-export type GenerateWikiInput = MemberGenerationInput | PlatformGenerationInput;
+export type GenerateWikiInput =
+  MemberGenerationInput | ScheduledGenerationInput | PlatformGenerationInput;
 
 /** A member's ask for a Generation that found one running: the queue's signal. */
 export interface GenerationRequest {
   userId: string;
-  trigger: RunTrigger;
+  trigger: "add" | "refresh";
 }
 
 /** The queuedGeneration workflow's argument, as the API starts it. */

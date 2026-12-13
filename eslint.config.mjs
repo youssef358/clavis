@@ -313,6 +313,8 @@ export default tseslint.config(
                         "source",
                         "markdown",
                         "refresh",
+                        // Who is told about a scheduled run: every member, read through auth.
+                        "auth",
                       ],
                     },
                   },
