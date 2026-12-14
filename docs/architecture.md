@@ -110,11 +110,15 @@ definition, each time it starts, then starts one tick.
    repository, a repository too large or one Clavis can no longer read pauses a private schedule
    and tells every member once; for a public wiki the check is recorded and nothing more. Then the
    limits: the scheduler's own \$5 a day for public wikis, the quota and the private budget for a
-   private schedule. A limit reached writes nothing, so the item is tried next hour.
-5. **The Generation** runs as a child workflow under the repository's usual id, so a run already
-   going refuses it, at most two at once. A public wiki's run belongs to the Platform and is
-   recorded in `platform_refresh_runs`; a private one is a Generation Run of its Organization, and
-   every member is told how it ends. After 50 minutes a tick starts nothing new.
+   private schedule. An item that cannot go ahead (a limit reached, GitHub out of reach) is put
+   off by ten minutes: the next tick takes it again, after the items more overdue.
+5. **The Generation** runs as a child workflow under the repository's usual id, at most two at
+   once. A run already going refuses it, and the item is put off, since that run may publish an
+   older head. A public wiki's run belongs to the Platform and is recorded in
+   `platform_refresh_runs`; a private one is a Generation Run of its Organization, and every member
+   is told how it ends. A failure that spent money, or that a member must fix, marks the head as
+   failed, not tried again until it moves; one before the run claimed anything is put off. After 50
+   minutes a tick starts nothing new, and it waits for the runs it started.
 
 Every read and write is an Activity; the workflow only sequences them, and the database holds the
 state, so a tick that fails is simply started over by the next.
