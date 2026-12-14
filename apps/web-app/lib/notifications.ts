@@ -1,4 +1,5 @@
 import type { NotificationView } from "@clavis/shared";
+import { pauseReasonText } from "@/lib/refresh-schedule";
 import { repoPagePath } from "@/lib/workspace";
 
 /** The bell lists the newest ten notifications; its badge counts every unread one. */
@@ -29,13 +30,6 @@ export function notificationHref(view: NotificationView): string {
   return repoPagePath(view.payload.repoFullName);
 }
 
-/** Why a private schedule paused, by the reason the dispatcher recorded. */
-const PAUSE_REASONS: Record<string, string> = {
-  source_unavailable: "Clavis can no longer read the repository",
-  repo_too_large: "the repository is now too large to document",
-  repo_replaced: "its name now belongs to another repository",
-};
-
 /**
  * What happened, in words. A failure adds the sentence the worker wrote for the member, which
  * is never a provider's response body (the payload has no room for one). A run a private
@@ -44,7 +38,7 @@ const PAUSE_REASONS: Record<string, string> = {
 export function notificationText(view: NotificationView): string {
   if (view.type === "refresh.schedule_paused") {
     const { repoFullName, reason } = view.payload;
-    const why = PAUSE_REASONS[reason];
+    const why = pauseReasonText(reason);
     const resume = "An admin can resume it on the repository's page.";
     return why === undefined
       ? `Automatic refresh of ${repoFullName} is paused. ${resume}`

@@ -1,5 +1,5 @@
 import { wikiView } from "@clavis/shared";
-import { screen, within } from "@testing-library/react";
+import { cleanup, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import RepositoryPage from "@/app/(member)/repos/[owner]/[repo]/page";
 import WorkspacePage from "@/app/(member)/workspace/page";
@@ -328,7 +328,7 @@ describe("/repos/[owner]/[repo]", () => {
 
     expect(
       screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent),
-    ).toEqual(["Wiki", "Generation", "Contents"]);
+    ).toEqual(["Wiki", "Generation", "Automatic refresh", "Contents"]);
 
     const wiki = screen.getByRole("region", { name: "Wiki" });
     expect(within(wiki).getByText("The public wiki: anyone can read it.")).toBeDefined();
@@ -362,6 +362,41 @@ describe("/repos/[owner]/[repo]", () => {
       ["Architecture", "/repos/sindresorhus/is/wiki/architecture"],
     ]);
     expect(within(contents).getByText("What is checks.")).toBeDefined();
+
+    const automatic = screen.getByRole("region", { name: "Automatic refresh" });
+    expect(automatic.textContent).toBe(
+      "Automatic refreshClavis checks this repository for new commits every 7 days.",
+    );
+  });
+
+  it("lets an admin set a private repository's automatic refresh, and shows a member it", async () => {
+    const ledger = repo({
+      visibility: "private",
+      refreshSchedule: {
+        kind: "private",
+        intervalHours: 48,
+        nextDueAt: T1,
+        lastCheckedAt: T0,
+        pausedReason: null,
+      },
+    });
+    api({ "/api/orgs/org_a/repos": () => Response.json(list(ledger)) });
+    renderWithSwr(await RepositoryPage(repoProps("sindresorhus", "is")));
+    const automatic = screen.getByRole("region", { name: "Automatic refresh" });
+    expect(within(automatic).getByLabelText("Current automatic refresh").textContent).toBe(
+      "ScheduleEvery 2 daysNext check8 Nov 2026, 09:05 UTCLast check8 Nov 2026, 09:00 UTC",
+    );
+    expect(within(automatic).getByRole("button", { name: "Save" })).toBeDefined();
+    cleanup();
+
+    api({
+      "/api/account": () => Response.json(accountOf({ id: ORG_ID, name: "Acme" }, "member")),
+      "/api/orgs/org_a/repos": () => Response.json(list(ledger)),
+    });
+    renderWithSwr(await RepositoryPage(repoProps("sindresorhus", "is")));
+    const readOnly = screen.getByRole("region", { name: "Automatic refresh" });
+    expect(within(readOnly).getByText("Only admins can change it.")).toBeDefined();
+    expect(within(readOnly).queryByRole("button")).toBeNull();
   });
 
   it("gives no public address for a repository whose name is not owner/name", async () => {
