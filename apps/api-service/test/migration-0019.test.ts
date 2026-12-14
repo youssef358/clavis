@@ -114,11 +114,18 @@ describe(`migration ${TAG}`, () => {
   let publishedPublic: { repoId: string; revisionId: string | null };
   let unpublishedPublic: { repoId: string; revisionId: string | null };
   let privateRepo: { repoId: string; revisionId: string | null };
+  let quarantined: { repoId: string; revisionId: string | null };
 
   beforeAll(async () => {
     publishedPublic = await repository("schedule-public", "public", true);
     unpublishedPublic = await repository("schedule-unpublished", "public", false);
     privateRepo = await repository("schedule-private", "private", true);
+    // A public wiki quarantined because its repository now reads as private: it keeps its
+    // pointer, and is restored if the repository turns public again.
+    quarantined = await repository("schedule-quarantined", "public", true);
+    await owner.execute(
+      sql`UPDATE repos SET visibility = 'private' WHERE id = ${quarantined.repoId}`,
+    );
     await owner.execute(sql`
       INSERT INTO generation_runs (org_id, repo_id, trigger, triggered_by, workflow_id, status)
       VALUES (${ORG}, ${privateRepo.repoId}, 'refresh', ${USER}, 'generate-wiki:x/1', 'succeeded')
@@ -126,7 +133,7 @@ describe(`migration ${TAG}`, () => {
     await apply(owner, MIGRATIONS[AT]!);
   });
 
-  it("makes every published public wiki due at once, and nothing else", async () => {
+  it("makes every published public wiki due at once, a quarantined one too, and nothing else", async () => {
     const rows = await owner.execute<{ id: string; due: boolean }>(sql`
       SELECT id, refresh_due_at IS NOT NULL AND refresh_due_at <= now() AS due FROM repos
     `);
@@ -135,6 +142,7 @@ describe(`migration ${TAG}`, () => {
         [publishedPublic.repoId, true],
         [unpublishedPublic.repoId, false],
         [privateRepo.repoId, false],
+        [quarantined.repoId, true],
       ]),
     );
     const schedules = await owner.execute<{ interval: unknown; due: unknown }>(sql`
@@ -144,6 +152,7 @@ describe(`migration ${TAG}`, () => {
     expect(schedules).toEqual([
       { interval: null, due: null },
       { interval: null, due: null },
+      { interval: null, due: null },
     ]);
   });
 
@@ -151,7 +160,7 @@ describe(`migration ${TAG}`, () => {
     const budgets = await owner.execute<{ schedule_budget: boolean }>(sql`
       SELECT schedule_budget FROM wiki_revisions
     `);
-    expect(budgets.map((row) => row.schedule_budget)).toEqual([false, false]);
+    expect(budgets.map((row) => row.schedule_budget)).toEqual([false, false, false]);
   });
 
   it("keeps the scheduler's budget to public revisions", async () => {

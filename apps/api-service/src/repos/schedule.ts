@@ -13,8 +13,9 @@ export type SetRefreshScheduleResult =
 /**
  * Sets, changes or turns off a private repository's refresh schedule in the
  * Organization's Workspace, as `userId`, an admin. A schedule is first due one
- * interval from now. One that had paused resumes: the pause is cleared and it
- * is due now, so an admin who fixed the cause sees it checked within the hour.
+ * interval from now; saving the interval already set keeps its next check. One
+ * that had paused resumes: the pause is cleared and it is due now, so an admin
+ * who fixed the cause sees it checked within the hour.
  * A public repository has no schedule of the Organization's: Clavis refreshes
  * its wiki itself.
  */
@@ -28,7 +29,12 @@ export async function setRefreshSchedule(
   return withOrgContext(db, orgId, async (tx) => {
     const where = and(eq(workspaceRepos.orgId, orgId), eq(workspaceRepos.repoId, repoId));
     const [entry] = await tx
-      .select({ visibility: repos.visibility, pausedReason: workspaceRepos.refreshPausedReason })
+      .select({
+        visibility: repos.visibility,
+        intervalHours: workspaceRepos.refreshIntervalHours,
+        dueAt: workspaceRepos.refreshDueAt,
+        pausedReason: workspaceRepos.refreshPausedReason,
+      })
       .from(workspaceRepos)
       .innerJoin(repos, eq(repos.id, workspaceRepos.repoId))
       .where(where)
@@ -42,7 +48,9 @@ export async function setRefreshSchedule(
         ? null
         : entry.pausedReason !== null
           ? sql`now()`
-          : sql`now() + make_interval(hours => ${intervalHours})`;
+          : intervalHours === entry.intervalHours
+            ? entry.dueAt
+            : sql`now() + make_interval(hours => ${intervalHours})`;
     await tx
       .update(workspaceRepos)
       .set({

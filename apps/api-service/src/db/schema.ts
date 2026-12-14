@@ -37,7 +37,8 @@ export const repos = pgTable(
     language: text("language"),
     stars: integer("stars"),
     // The public wiki's scheduled refresh, which the Platform runs (src/refresh): when the
-    // repository is next checked for new commits (null while it has no published public wiki),
+    // repository is next checked for new commits (null until it first has a published public
+    // wiki; kept through a quarantine, and only read while the repository is public),
     // when it was last checked and the head seen then, and the head whose scheduled Generation
     // failed, which is not tried again until the head moves or a member refreshes.
     refreshDueAt: timestamp("refresh_due_at", { withTimezone: true }),

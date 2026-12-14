@@ -84,14 +84,14 @@ describe("dueItems", () => {
     name: string,
     orgId: string,
     schedule: { hours: number; due: Date } | null,
-    entry: { paused?: string; status?: "active" | "broken" } = {},
+    entry: { paused?: string; status?: "active" | "broken"; visibility?: "public" } = {},
   ): Promise<void> {
     const [repo] = await db
       .insert(repos)
       .values({
         githubId: `due-${name}-${randomUUID()}`,
         fullName: `due/${name}`,
-        visibility: "private",
+        visibility: entry.visibility ?? "private",
         defaultBranch: "main",
       })
       .returning({ id: repos.id });
@@ -139,6 +139,8 @@ describe("dueItems", () => {
     await privateRepo("private-paused", ORG_A, { hours: 1, due: at(-WEEK) }, { paused: "x" });
     await privateRepo("private-broken", ORG_B, { hours: 1, due: at(-WEEK) }, { status: "broken" });
     await privateRepo("private-off", ORG_B, null);
+    // An Organization's schedule of a repository that turned public: Clavis refreshes it now.
+    await privateRepo("now-public", ORG_A, { hours: 1, due: at(-WEEK) }, { visibility: "public" });
   });
 
   afterAll(async () => {

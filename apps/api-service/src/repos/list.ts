@@ -23,6 +23,7 @@ export const scheduleColumns = {
   privateDueAt: workspaceRepos.refreshDueAt,
   privateCheckedAt: workspaceRepos.lastCheckedAt,
   pausedReason: workspaceRepos.refreshPausedReason,
+  entryStatus: workspaceRepos.status,
 };
 
 type ScheduleRow = {
@@ -32,7 +33,8 @@ type ScheduleRow = {
 /**
  * A repository's refresh schedule as a member sees it: a public repository's
  * is the Platform's, the same in every Workspace; a private one's is this
- * Organization's.
+ * Organization's, with no next check while its entry is broken: none runs
+ * until a member's Refresh mends it.
  */
 export function scheduleOf(row: ScheduleRow): RefreshSchedule {
   const iso = (date: Date | null) => date?.toISOString() ?? null;
@@ -46,7 +48,7 @@ export function scheduleOf(row: ScheduleRow): RefreshSchedule {
   return {
     kind: "private",
     intervalHours: row.intervalHours,
-    nextDueAt: iso(row.privateDueAt),
+    nextDueAt: row.entryStatus === "active" ? iso(row.privateDueAt) : null,
     lastCheckedAt: iso(row.privateCheckedAt),
     pausedReason: row.pausedReason,
   };

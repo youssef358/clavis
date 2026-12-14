@@ -120,7 +120,23 @@ export async function runPlatformPreflight(
 
   const claim = await claimRevision(db, identity, execution, "platform", "schedule");
   if (claim.kind === "published") return cacheHit(claim.revisionId);
-  if (claim.kind === "busy") return { kind: "busy" };
+  if (claim.kind === "busy") {
+    // A retried attempt whose earlier one started a run, before the head moved to a revision
+    // another run holds: that run ends here, since nothing else would end it.
+    if (activeRun !== null) {
+      await finishPlatformRun(db, {
+        runId: activeRun,
+        status: "failed",
+        failure: {
+          kind: "system",
+          reason: "busy",
+          message: "Another run is generating this commit.",
+          step: "preflight",
+        },
+      });
+    }
+    return { kind: "busy" };
+  }
 
   const runId = await startPlatformRun(db, {
     repoId,

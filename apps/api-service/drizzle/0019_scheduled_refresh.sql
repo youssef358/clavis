@@ -44,6 +44,7 @@ ALTER TABLE "workspace_repos" ADD CONSTRAINT "workspace_repos_refresh_due_ck" CH
 -- Everything else about a private repository is read in its own Organization's context. Owned by
 -- the migrations' role; row_security off makes a non-bypassing owner fail loudly, not return none.
 -- Most overdue relative to its interval first, so a short schedule is not starved by long ones.
+-- Only while the repository is private: once it is public, Clavis refreshes its wiki itself.
 CREATE FUNCTION "due_private_refreshes"("p_now" timestamp with time zone, "p_limit" integer)
 RETURNS TABLE ("org_id" text, "repo_id" uuid, "refresh_due_at" timestamp with time zone, "refresh_interval_hours" integer)
 LANGUAGE sql STABLE SECURITY DEFINER
@@ -52,7 +53,9 @@ SET row_security = off
 AS $$
   SELECT "w"."org_id", "w"."repo_id", "w"."refresh_due_at", "w"."refresh_interval_hours"
   FROM "workspace_repos" "w"
-  WHERE "w"."refresh_interval_hours" IS NOT NULL
+  JOIN "repos" "r" ON "r"."id" = "w"."repo_id"
+  WHERE "r"."visibility" = 'private'
+    AND "w"."refresh_interval_hours" IS NOT NULL
     AND "w"."refresh_paused_reason" IS NULL
     AND "w"."status" = 'active'
     AND "w"."refresh_due_at" <= "p_now"
@@ -63,5 +66,6 @@ $$;--> statement-breakpoint
 REVOKE ALL ON FUNCTION "due_private_refreshes"(timestamp with time zone, integer) FROM PUBLIC;--> statement-breakpoint
 GRANT EXECUTE ON FUNCTION "due_private_refreshes"(timestamp with time zone, integer) TO app_user;--> statement-breakpoint
 -- Every public wiki already published is due at once: the first pass after this migration checks
--- them all for new commits, and its caps decide how many regenerate.
-UPDATE "repos" SET "refresh_due_at" = now() WHERE "visibility" = 'public' AND "published_revision_id" IS NOT NULL;
+-- them all for new commits, and its caps decide how many regenerate. A quarantined one is due too,
+-- so it is checked again from the day a member's Refresh restores it.
+UPDATE "repos" SET "refresh_due_at" = now() WHERE "published_revision_id" IS NOT NULL;

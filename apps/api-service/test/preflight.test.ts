@@ -1655,6 +1655,25 @@ describe("runPreflight — the Platform's scheduled refresh of a public wiki", (
     expect(await platformRunsOf(repoId)).toEqual([]);
   });
 
+  it("ends its own run when, retried after the head moved, it finds the new revision busy", async () => {
+    publishOnGithub("6006", "platform/moved");
+    const repoId = await addToWorkspace(ORG_A, {
+      githubId: "6006",
+      fullName: "platform/moved",
+      visibility: "public",
+    });
+    const input = platformInput(repoId);
+    const first = jobOf(await runPreflight(platformDeps(), input));
+    // A push moves the head, and a member's run claims the new revision first.
+    remotes.set("platform/moved", repoWithHistory([{ "README.md": "# three\n" }]).url);
+    jobOf(await runPreflight(deps(), inputFor(ORG_A, repoId)));
+
+    expect(await runPreflight(platformDeps(), input)).toEqual({ kind: "busy" });
+    expect(await platformRunsOf(repoId)).toEqual([
+      expect.objectContaining({ id: first.runId, status: "failed" }),
+    ]);
+  });
+
   it("quarantines a public wiki it can no longer read anonymously, and records no run", async () => {
     const fixture = publishOnGithub("6005", "platform/gone");
     const repoId = await addToWorkspace(ORG_A, {

@@ -127,6 +127,26 @@ describe("PUT /api/orgs/:orgId/repos/:repoId/refresh-schedule", () => {
     expect(await entryOf(repoId)).toMatchObject({ refreshIntervalHours: null, refreshDueAt: null });
   });
 
+  it("keeps the next check when the interval saved is the one already set", async () => {
+    const repoId = await inWorkspace("private");
+    await put(repoId, { intervalHours: 720 });
+    const soon = new Date(Date.now() + HOUR);
+    await withOrgContext(db, ORG, (tx) =>
+      tx
+        .update(workspaceRepos)
+        .set({ refreshDueAt: soon })
+        .where(eq(workspaceRepos.repoId, repoId)),
+    );
+
+    const res = await put(repoId, { intervalHours: 720 });
+
+    expect(res.status).toBe(200);
+    expect(refreshSchedule.parse(await res.json())).toMatchObject({
+      intervalHours: 720,
+      nextDueAt: soon.toISOString(),
+    });
+  });
+
   it("resumes a paused schedule: the pause is cleared and it is due now", async () => {
     const repoId = await inWorkspace("private");
     await put(repoId, { intervalHours: 24 });
@@ -196,6 +216,16 @@ describe("the Workspace list's refreshSchedule", () => {
       nextDueAt: due.toISOString(),
       lastCheckedAt: checked.toISOString(),
     });
+  });
+
+  it("shows no next check for an entry that lost access: none runs until it is fixed", async () => {
+    const repoId = await inWorkspace("private");
+    await put(repoId, { intervalHours: 24 });
+    await withOrgContext(db, ORG, (tx) =>
+      tx.update(workspaceRepos).set({ status: "broken" }).where(eq(workspaceRepos.repoId, repoId)),
+    );
+
+    expect(await listed(repoId, MEMBER)).toMatchObject({ intervalHours: 24, nextDueAt: null });
   });
 
   it("shows a private repository with no schedule as off", async () => {
