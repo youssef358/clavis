@@ -18,12 +18,11 @@ const RETRY = {
   backoffCoefficient: 2,
 } as const;
 
-const { listDueItems, inspectDueItem, recordDispatchOutcome } = proxyActivities<DispatchActivities>(
-  {
+const { listDueItems, inspectDueItem, deferDueItem, recordDispatchOutcome } =
+  proxyActivities<DispatchActivities>({
     startToCloseTimeout: "5 minutes",
     retry: RETRY,
-  },
-);
+  });
 // Many anonymous `git ls-remote` reads, a few at a time.
 const { sweepVisibility } = proxyActivities<DispatchActivities>({
   startToCloseTimeout: "20 minutes",
@@ -45,14 +44,15 @@ function isAlreadyStarted(error: unknown): boolean {
 /**
  * Runs one Generation for a due item under the repository's usual id, abandoned
  * if this tick ends first, then records how it ended. A run already going
- * under that id refuses it: the item counts as checked.
+ * under that id refuses it: the item is put off and looked at again.
  */
 async function generate(
   item: DispatchItem,
   decision: { head: string; workflowId: string; input: unknown; executionTimeoutMs: number },
 ): Promise<void> {
   let outcome: DispatchOutcome["outcome"];
-  let failureReason: string | null = null;
+  let revisionId: string | null = null;
+  let failure: DispatchOutcome["failure"] = null;
   try {
     const result = await executeChild<(input: unknown) => Promise<GenerateWikiResult>>(
       "generateWiki",
@@ -64,7 +64,9 @@ async function generate(
       },
     );
     outcome = result.outcome;
-    failureReason = result.failure?.reason ?? null;
+    revisionId = result.revisionId;
+    failure =
+      result.failure === null ? null : { kind: result.failure.kind, reason: result.failure.reason };
   } catch (error) {
     if (isAlreadyStarted(error)) {
       outcome = "running";
@@ -75,7 +77,7 @@ async function generate(
       outcome = "failed";
     }
   }
-  await recordDispatchOutcome({ item, head: decision.head, outcome, failureReason });
+  await recordDispatchOutcome({ item, head: decision.head, outcome, revisionId, failure });
 }
 
 /**
@@ -84,7 +86,7 @@ async function generate(
  * due items most overdue first: each is looked at in turn, and those whose head
  * moved get a Generation, at most `concurrency` at once. The tick waits for
  * them, and starts nothing new after 50 minutes. Every read and write is an
- * activity, so this only sequences; an item whose inspection fails stays due.
+ * activity, so this only sequences; an item whose inspection fails is put off.
  */
 export async function dispatchRefresh(): Promise<DispatchRefreshResult> {
   const startedAt = Date.now();
@@ -106,7 +108,12 @@ export async function dispatchRefresh(): Promise<DispatchRefreshResult> {
     try {
       decision = await inspectDueItem(item);
     } catch (error) {
-      log.warn("a due item could not be inspected; it stays due", { item, error });
+      log.warn("a due item could not be inspected; it is put off", { item, error });
+      try {
+        await deferDueItem(item);
+      } catch (deferError) {
+        log.warn("a due item could not be put off; it stays due", { item, error: deferError });
+      }
       continue;
     }
     if (decision.action !== "generate") continue;

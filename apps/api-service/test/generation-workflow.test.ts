@@ -1486,6 +1486,25 @@ describe("generation pipeline", () => {
     expect(await runStatuses(repo.repoId)).toEqual([]);
   }, 60_000);
 
+  it("tells nobody when a scheduled run fails before it started anything", async () => {
+    const repo = await addRepo("scheduled-unreachable");
+    const activities: Activities = {
+      ...activitiesWith(() => routedModel(wikiRoute())),
+      preflight: () => Promise.reject(new Error("GitHub is out of reach")),
+    };
+
+    const result = await runWorkflow(activities, {
+      orgId: ORG,
+      repoId: repo.repoId,
+      trigger: "scheduled",
+    });
+
+    expect(result).toMatchObject({ outcome: "failed", revisionId: null });
+    expect(result.failure?.kind).toBe("system");
+    expect(await notificationsFor(repo.repoId)).toEqual([]);
+    expect(await runStatuses(repo.repoId)).toEqual([]);
+  }, 120_000);
+
   it("publishes nothing when the revision fails validation", async () => {
     const repo = await addRepo("empty-page");
     // The model leaves one page with nothing but its heading.

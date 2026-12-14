@@ -193,8 +193,9 @@ export async function runPreflight(
    */
   const recordPublicCheck = async (): Promise<void> => {
     if (identity.orgId !== null) return;
-    const nextDue = nextDueAt(new Date(), config.scheduledRefresh.publicIntervalMs, Math.random);
-    await recordChecked(db, { kind: "public", repoId }, commitSha, nextDue);
+    const intervalMs = config.scheduledRefresh.publicIntervalMs;
+    const nextDue = nextDueAt(new Date(), intervalMs, Math.random);
+    await recordChecked(db, { kind: "public", repoId, intervalMs }, commitSha, nextDue);
   };
 
   /** Serves an already-published revision: no model call, and no quota spent. */

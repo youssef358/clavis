@@ -547,9 +547,16 @@ export function createActivities(deps: ActivityDeps) {
         }
         if ("platform" in generate) return;
         const scheduled = generate.trigger === "scheduled";
-        // A schedule refused for a limit before any run started is tried again next hour;
-        // telling every member each time would fill the bell.
-        if (scheduled && job === null && isLimitRefusal(failure.reason)) return;
+        // A schedule refused for a limit, or failed for the system's own reason, before any
+        // run started is tried again within the hour; telling every member each time would
+        // fill the bell.
+        if (
+          scheduled &&
+          job === null &&
+          (failure.kind === "system" || isLimitRefusal(failure.reason))
+        ) {
+          return;
+        }
         const repoFullName =
           job?.repoFullName ?? (await findRepo(generate.repoId))?.fullName ?? generate.repoId;
         for (const member of await generationRecipients(db, generate.orgId, generate)) {

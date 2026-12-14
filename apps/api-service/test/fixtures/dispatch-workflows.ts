@@ -8,7 +8,8 @@ export { dispatchRefresh } from "../../src/temporal/workflows/dispatch-refresh.j
 /** How a stand-in Generation goes: its outcome, and how long it runs in workflow time. */
 export interface StandInRun {
   outcome: GenerateWikiResult["outcome"];
-  failureReason: string | null;
+  revisionId: string | null;
+  failure: { kind: "user_fixable" | "system"; reason: string } | null;
   runMs: number;
 }
 
@@ -30,10 +31,7 @@ export async function generateWiki(): Promise<GenerateWikiResult> {
   await generationEnded(workflowId);
   return {
     outcome: run.outcome,
-    revisionId: null,
-    failure:
-      run.failureReason === null
-        ? null
-        : { kind: "system", reason: run.failureReason, message: "stand-in failure", detail: null },
+    revisionId: run.revisionId,
+    failure: run.failure === null ? null : { ...run.failure, message: "stand-in", detail: null },
   };
 }

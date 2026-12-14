@@ -59,6 +59,7 @@ interface Tick {
 async function tick(options: Tick) {
   const inspected: string[] = [];
   const recorded: DispatchOutcome[] = [];
+  const putOff: string[] = [];
   let running = 0;
   let mostRunning = 0;
   const generations: string[] = [];
@@ -73,6 +74,10 @@ async function tick(options: Tick) {
       if (decision === "throw") return Promise.reject(new Error("the database is unreachable"));
       return Promise.resolve(decision);
     },
+    deferDueItem: (due) => {
+      putOff.push(due.repoId);
+      return Promise.resolve();
+    },
     recordDispatchOutcome: (outcome) => {
       recorded.push(outcome);
       return Promise.resolve();
@@ -86,7 +91,8 @@ async function tick(options: Tick) {
       return Promise.resolve(
         options.run?.(workflowId) ?? {
           outcome: "published",
-          failureReason: null,
+          revisionId: "revision",
+          failure: null,
           runMs: 10 * MINUTE,
         },
       );
@@ -111,7 +117,7 @@ async function tick(options: Tick) {
     await options.after?.();
     return ended;
   });
-  return { result, inspected, recorded, mostRunning, generations };
+  return { result, inspected, recorded, putOff, mostRunning, generations };
 }
 
 describe("dispatchRefresh", () => {
@@ -151,8 +157,8 @@ describe("dispatchRefresh", () => {
       items,
       run: (workflowId) =>
         workflowId === "generate-wiki:platform:repo-99"
-          ? { outcome: "published", failureReason: null, runMs: 60 * MINUTE }
-          : { outcome: "published", failureReason: null, runMs: MINUTE },
+          ? { outcome: "published", revisionId: "revision", failure: null, runMs: 60 * MINUTE }
+          : { outcome: "published", revisionId: "revision", failure: null, runMs: MINUTE },
       before: async () => {
         await env.client.workflow.start("generateWiki", {
           taskQueue: TASK_QUEUE,
@@ -165,19 +171,30 @@ describe("dispatchRefresh", () => {
 
     expect(generations).toEqual(["generate-wiki:platform:repo-99"]);
     expect(recorded).toEqual([
-      { item: item(99), head: "head-of-repo-99", outcome: "running", failureReason: null },
+      {
+        item: item(99),
+        head: "head-of-repo-99",
+        outcome: "running",
+        revisionId: null,
+        failure: null,
+      },
     ]);
   }, 120_000);
 
-  it("passes a failed Generation's reason on, and a busy one's outcome", async () => {
+  it("passes a failed Generation's revision and failure on, and a busy one's outcome", async () => {
     const items = [1, 2].map(item);
 
     const { recorded } = await tick({
       items,
       run: (workflowId) =>
         workflowId.endsWith("repo-1")
-          ? { outcome: "failed", failureReason: "validation_failed", runMs: MINUTE }
-          : { outcome: "busy", failureReason: null, runMs: MINUTE },
+          ? {
+              outcome: "failed",
+              revisionId: "revision-1",
+              failure: { kind: "system", reason: "validation_failed" },
+              runMs: MINUTE,
+            }
+          : { outcome: "busy", revisionId: null, failure: null, runMs: MINUTE },
     });
 
     expect(recorded).toEqual(
@@ -186,9 +203,16 @@ describe("dispatchRefresh", () => {
           item: item(1),
           head: "head-of-repo-1",
           outcome: "failed",
-          failureReason: "validation_failed",
+          revisionId: "revision-1",
+          failure: { kind: "system", reason: "validation_failed" },
         },
-        { item: item(2), head: "head-of-repo-2", outcome: "busy", failureReason: null },
+        {
+          item: item(2),
+          head: "head-of-repo-2",
+          outcome: "busy",
+          revisionId: null,
+          failure: null,
+        },
       ]),
     );
   }, 120_000);
@@ -199,7 +223,12 @@ describe("dispatchRefresh", () => {
     const { result, inspected, recorded } = await tick({
       items,
       concurrency: 1,
-      run: () => ({ outcome: "published", failureReason: null, runMs: 30 * MINUTE }),
+      run: () => ({
+        outcome: "published",
+        revisionId: "revision",
+        failure: null,
+        runMs: 30 * MINUTE,
+      }),
     });
 
     expect(result).toEqual({ inspected: 2, started: 2, left: 2 });
@@ -207,15 +236,16 @@ describe("dispatchRefresh", () => {
     expect(recorded).toHaveLength(2);
   }, 120_000);
 
-  it("leaves an item whose inspection fails due, and goes on with the rest", async () => {
+  it("puts off an item whose inspection fails, and goes on with the rest", async () => {
     const items = [1, 2].map(item);
 
-    const { result, recorded } = await tick({
+    const { result, recorded, putOff } = await tick({
       items,
       decide: (due, n) => (n === 0 ? "throw" : generate(due)),
     });
 
     expect(result).toEqual({ inspected: 2, started: 1, left: 0 });
+    expect(putOff).toEqual(["repo-1"]);
     expect(recorded.map((outcome) => outcome.item.repoId)).toEqual(["repo-2"]);
   }, 120_000);
 });

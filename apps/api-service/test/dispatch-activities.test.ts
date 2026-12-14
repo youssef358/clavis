@@ -23,6 +23,13 @@ const PLATFORM_INSTALLATION = "inst-platform";
 const HOUR = 60 * 60 * 1000;
 const WEEK = 7 * 24 * HOUR;
 const PAST = new Date("2020-01-01T00:00:00Z");
+const MINUTE = 60_000;
+
+/** A due time put off by a few minutes: tried again at the next tick, behind the more overdue. */
+function expectPutOff(due: Date | null): void {
+  expect(due!.getTime()).toBeGreaterThan(Date.now() + 5 * MINUTE);
+  expect(due!.getTime()).toBeLessThan(Date.now() + 15 * MINUTE);
+}
 
 let db: Db;
 let close: () => Promise<void>;
@@ -227,17 +234,15 @@ describe("inspectDueItem, a public wiki", () => {
     });
   });
 
-  it("defers a moved head once the scheduler's daily cap is reached, writing nothing", async () => {
+  it("defers a moved head once the scheduler's daily cap is reached, putting it off", async () => {
     const wiki = await publicWiki();
     const capped = activities({
       scheduledRefresh: { ...config.scheduledRefresh, dailyCapMicros: 0 },
     });
 
     expect(await capped.inspectDueItem(wiki.item)).toEqual({ action: "deferred" });
-    expect(await publicRow(wiki.repoId)).toMatchObject({
-      refreshDueAt: PAST,
-      lastCheckedHead: null,
-    });
+    expect((await publicRow(wiki.repoId)).lastCheckedHead).toBeNull();
+    expectPutOff((await publicRow(wiki.repoId)).refreshDueAt);
   });
 
   it("only records a check when the name now belongs to another repository", async () => {
@@ -263,11 +268,11 @@ describe("inspectDueItem, a public wiki", () => {
     expect(await publicRow(wiki.repoId)).toMatchObject({ visibility: "private" });
   });
 
-  it("defers a repository git cannot reach, writing nothing", async () => {
+  it("defers a repository git cannot reach, putting it off", async () => {
     const wiki = await publicWiki({ url: () => "bogus://example.test/o/r.git" });
 
     expect(await activities().inspectDueItem(wiki.item)).toEqual({ action: "deferred" });
-    expect(await publicRow(wiki.repoId)).toMatchObject({ refreshDueAt: PAST });
+    expectPutOff((await publicRow(wiki.repoId)).refreshDueAt);
   });
 });
 
@@ -292,9 +297,10 @@ describe("inspectDueItem, a private schedule", () => {
 
     expect(await noQuota.inspectDueItem(entry.item)).toEqual({ action: "deferred" });
     expect(await entryRow(entry.repoId)).toMatchObject({
-      refreshDueAt: PAST,
       refreshPausedReason: null,
+      lastCheckedHead: null,
     });
+    expectPutOff((await entryRow(entry.repoId)).refreshDueAt);
   });
 
   it("pauses it when Clavis can no longer read the repository, telling every member once", async () => {
@@ -345,7 +351,8 @@ describe("recordDispatchOutcome", () => {
       item: wiki.item,
       head: wiki.head,
       outcome: "failed",
-      failureReason: "validation_failed",
+      revisionId: randomUUID(),
+      failure: { kind: "system", reason: "validation_failed" },
     });
     expect(await publicRow(wiki.repoId)).toMatchObject({ lastFailedHead: wiki.head });
 
@@ -354,14 +361,27 @@ describe("recordDispatchOutcome", () => {
     expect((await publicRow(wiki.repoId)).refreshDueAt!.getTime()).toBeGreaterThan(Date.now());
   });
 
-  it("records a check when the run published, hit the cache, was busy or already running", async () => {
-    for (const outcome of ["published", "cache_hit", "busy", "running"] as const) {
+  it("records a failed head when the run ended without a result: what it spent is not known", async () => {
+    const wiki = await publicWiki();
+    await activities().recordDispatchOutcome({
+      item: wiki.item,
+      head: wiki.head,
+      outcome: "failed",
+      revisionId: null,
+      failure: null,
+    });
+    expect(await publicRow(wiki.repoId)).toMatchObject({ lastFailedHead: wiki.head });
+  });
+
+  it("records a check when the run published or hit the cache", async () => {
+    for (const outcome of ["published", "cache_hit"] as const) {
       const wiki = await publicWiki();
       await activities().recordDispatchOutcome({
         item: wiki.item,
         head: wiki.head,
         outcome,
-        failureReason: null,
+        revisionId: randomUUID(),
+        failure: null,
       });
       expect(await publicRow(wiki.repoId)).toMatchObject({
         lastCheckedHead: wiki.head,
@@ -370,19 +390,66 @@ describe("recordDispatchOutcome", () => {
     }
   });
 
-  it("writes nothing for a refusal for a daily limit, so the next tick tries again", async () => {
+  it("puts off a head another run was already on: that run may publish an older one", async () => {
+    for (const outcome of ["busy", "running"] as const) {
+      const wiki = await publicWiki();
+      await activities().recordDispatchOutcome({
+        item: wiki.item,
+        head: wiki.head,
+        outcome,
+        revisionId: null,
+        failure: null,
+      });
+      expect(await publicRow(wiki.repoId)).toMatchObject({
+        lastCheckedHead: null,
+        lastFailedHead: null,
+      });
+      expectPutOff((await publicRow(wiki.repoId)).refreshDueAt);
+    }
+  });
+
+  it("puts off a refusal for a daily limit, so a later tick tries again", async () => {
     const entry = await privateSchedule();
     await activities().recordDispatchOutcome({
       item: entry.item,
       head: entry.head,
       outcome: "failed",
-      failureReason: "private_wikis_budget_spent",
+      revisionId: null,
+      failure: { kind: "user_fixable", reason: "private_wikis_budget_spent" },
     });
     expect(await entryRow(entry.repoId)).toMatchObject({
-      refreshDueAt: PAST,
       lastCheckedHead: null,
       lastFailedHead: null,
     });
+    expectPutOff((await entryRow(entry.repoId)).refreshDueAt);
+  });
+
+  it("puts off a run that failed before it started anything: it spent nothing", async () => {
+    const wiki = await publicWiki();
+    await activities().recordDispatchOutcome({
+      item: wiki.item,
+      head: wiki.head,
+      outcome: "failed",
+      revisionId: null,
+      failure: { kind: "system", reason: "internal" },
+    });
+    expect(await publicRow(wiki.repoId)).toMatchObject({
+      lastCheckedHead: null,
+      lastFailedHead: null,
+    });
+    expectPutOff((await publicRow(wiki.repoId)).refreshDueAt);
+  });
+
+  it("records a failed head when the run was refused for a reason a member must fix", async () => {
+    const entry = await privateSchedule();
+    await activities().recordDispatchOutcome({
+      item: entry.item,
+      head: entry.head,
+      outcome: "failed",
+      revisionId: null,
+      failure: { kind: "user_fixable", reason: "llm_invalid_key" },
+    });
+    expect(await entryRow(entry.repoId)).toMatchObject({ lastFailedHead: entry.head });
   });
 
   it("pauses a private schedule whose run lost access", async () => {
@@ -391,11 +458,20 @@ describe("recordDispatchOutcome", () => {
       item: entry.item,
       head: entry.head,
       outcome: "failed",
-      failureReason: "source_unavailable",
+      revisionId: null,
+      failure: { kind: "user_fixable", reason: "source_unavailable" },
     });
     expect(await entryRow(entry.repoId)).toMatchObject({
       refreshPausedReason: "source_unavailable",
     });
+  });
+});
+
+describe("deferDueItem", () => {
+  it("puts off an item a tick could not inspect", async () => {
+    const entry = await privateSchedule();
+    await activities().deferDueItem(entry.item);
+    expectPutOff((await entryRow(entry.repoId)).refreshDueAt);
   });
 });
 

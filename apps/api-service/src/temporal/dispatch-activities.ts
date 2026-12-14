@@ -5,20 +5,21 @@ import type { WorkerConfig } from "../config.js";
 import { withOrgContext, type Db } from "../db/client.js";
 import { repos } from "../db/schema.js";
 import { isLimitRefusal } from "../generation/failures.js";
-import type { GenerateWikiInput } from "../generation/job.js";
+import type { FailureInfo, GenerateWikiInput } from "../generation/job.js";
 import { generationRecipients } from "../generation/requesters.js";
 import { countRecentRuns } from "../generation/runs.js";
 import { GithubInstallationUnavailableError, type GithubClient } from "../github/client.js";
 import { parseRepoRef } from "../github/repo-ref.js";
 import { loadOrgLlmConfig } from "../llm/org-config.js";
 import { orgPrivateWikiSpentMicros, publicWikiSpentMicros } from "../llm/spend.js";
-import { notify } from "../notifications/notify.js";
+import { notifyIn } from "../notifications/notify.js";
 import {
+  deferCheck,
   pauseSchedule,
   recordChecked,
   recordFailedHead,
   scheduleHeads,
-  type ScheduleTarget,
+  type ScheduledCheck,
 } from "../refresh/checks.js";
 import { dueItems, nextDueAt } from "../refresh/due.js";
 import { checkVisibility, dueForVisibility } from "../refresh/visibility.js";
@@ -40,13 +41,13 @@ export interface DispatchDeps {
 }
 
 /** A due item as the dispatcher's workflow carries it: whose schedule, and its interval. */
-export type DispatchItem = ScheduleTarget & { intervalMs: number };
+export type DispatchItem = ScheduledCheck;
 
 /**
  * What a due item needs: a Generation of `head`, or nothing more this tick
  * ("done": its check, pause or skip is written), or another try next tick
- * ("deferred": a daily limit, or GitHub out of reach; nothing is written, so
- * it stays due and most overdue).
+ * ("deferred": a daily limit, or GitHub out of reach; it is put off by a few
+ * minutes, so the next tick finds it behind the items more overdue).
  */
 export type DispatchDecision =
   | {
@@ -66,12 +67,17 @@ export interface DispatchPlan {
   concurrency: number;
 }
 
-/** How the Generation a dispatch started ended, or that one was already running. */
+/**
+ * How the Generation a dispatch started ended, or that another run was
+ * already on it. `revisionId` is null when the run claimed nothing; `failure`
+ * is null for a run that ended without a result (timed out, terminated).
+ */
 export interface DispatchOutcome {
   item: DispatchItem;
   head: string;
   outcome: "published" | "cache_hit" | "failed" | "busy" | "running";
-  failureReason: string | null;
+  revisionId: string | null;
+  failure: Pick<FailureInfo, "kind" | "reason"> | null;
 }
 
 /** Why a private schedule pauses, as the paused notification names it. */
@@ -79,6 +85,12 @@ type PauseReason = "source_unavailable" | "repo_too_large" | "repo_replaced";
 
 /** How many visibility reads run at once. */
 const VISIBILITY_CONCURRENCY = 4;
+
+/**
+ * How long an item that could not go ahead is put off: due again before the
+ * next tick, which takes it after the items more overdue than it.
+ */
+const PUT_OFF_MS = 10 * 60_000;
 
 /**
  * The scheduled refresh's activities. Every read and write of a tick is here,
@@ -94,6 +106,11 @@ export function createDispatchActivities(deps: DispatchDeps) {
     return nextDueAt(new Date(), item.intervalMs, random);
   }
 
+  async function putOff(item: DispatchItem): Promise<{ action: "deferred" }> {
+    await deferCheck(db, item, new Date(Date.now() + PUT_OFF_MS));
+    return { action: "deferred" };
+  }
+
   async function repoRow(repoId: string) {
     const [row] = await withOrgContext(db, null, (tx) =>
       tx
@@ -104,18 +121,24 @@ export function createDispatchActivities(deps: DispatchDeps) {
     return row ?? null;
   }
 
-  /** Pauses a private schedule; the call that paused it tells every member, once. */
+  /**
+   * Pauses a private schedule; the call that paused it tells every member,
+   * once, in the pause's own transaction, so a retry after a failed notice
+   * pauses and tells them again rather than not at all.
+   */
   async function pause(orgId: string, repoId: string, reason: PauseReason): Promise<void> {
-    if (!(await pauseSchedule(db, orgId, repoId, reason))) return;
     const repoFullName = (await repoRow(repoId))?.fullName ?? repoId;
-    for (const member of await generationRecipients(db, orgId, { trigger: "scheduled" })) {
-      await notify(db, {
-        orgId,
-        userId: member,
-        type: "refresh.schedule_paused",
-        payload: { repoId, repoFullName, reason },
-      });
-    }
+    const members = await generationRecipients(db, orgId, { trigger: "scheduled" });
+    await pauseSchedule(db, orgId, repoId, reason, async (tx) => {
+      for (const member of members) {
+        await notifyIn(tx, {
+          orgId,
+          userId: member,
+          type: "refresh.schedule_paused",
+          payload: { repoId, repoFullName, reason },
+        });
+      }
+    });
   }
 
   /**
@@ -142,7 +165,7 @@ export function createDispatchActivities(deps: DispatchDeps) {
   async function inspectPublic(item: DispatchItem & { kind: "public" }) {
     const check = await checkVisibility(deps, item.repoId);
     if (check.kind === "quarantined") return { action: "done" } as const;
-    if (check.kind === "unreachable") return { action: "deferred" } as const;
+    if (check.kind === "unreachable") return putOff(item);
     const head = normalizeCommitSha(check.head.headSha);
     const same = await unchanged(item, head);
     if (same !== null) return same;
@@ -158,8 +181,7 @@ export function createDispatchActivities(deps: DispatchDeps) {
     try {
       meta = await deps.github.getRepo({ installationId }, ref.owner, ref.repo);
     } catch (error) {
-      if (error instanceof GithubInstallationUnavailableError)
-        return { action: "deferred" } as const;
+      if (error instanceof GithubInstallationUnavailableError) return putOff(item);
       throw error;
     }
     if (
@@ -173,7 +195,7 @@ export function createDispatchActivities(deps: DispatchDeps) {
     }
 
     const spent = await publicWikiSpentMicros(db, config.llm.platformSpend.price, "schedule");
-    if (spent >= settings.dailyCapMicros) return { action: "deferred" } as const;
+    if (spent >= settings.dailyCapMicros) return putOff(item);
     return {
       action: "generate",
       head,
@@ -199,7 +221,7 @@ export function createDispatchActivities(deps: DispatchDeps) {
       source = await resolveSource(deps, { orgId, repo });
     } catch (error) {
       if (error instanceof GitCommandError || error instanceof EmptyRemoteError) {
-        return { action: "deferred" } as const;
+        return putOff(item);
       }
       throw error;
     }
@@ -235,13 +257,13 @@ export function createDispatchActivities(deps: DispatchDeps) {
     }
 
     if ((await countRecentRuns(db, orgId)) >= config.guardrails.maxGenerationsPerOrgPerDay) {
-      return { action: "deferred" } as const;
+      return putOff(item);
     }
     const ownKey = await loadOrgLlmConfig(db, config.llm.masterKey, orgId);
     if (source.kind === "private" && ownKey === null) {
       const { price, orgPrivateWikisDailyBudgetMicros } = config.llm.platformSpend;
       const spent = await orgPrivateWikiSpentMicros(db, orgId, price);
-      if (spent >= orgPrivateWikisDailyBudgetMicros) return { action: "deferred" } as const;
+      if (spent >= orgPrivateWikisDailyBudgetMicros) return putOff(item);
     }
     return {
       action: "generate",
@@ -298,26 +320,43 @@ export function createDispatchActivities(deps: DispatchDeps) {
     inspectDueItem: (item: DispatchItem): Promise<DispatchDecision> =>
       item.kind === "public" ? inspectPublic(item) : inspectPrivate(item),
 
+    /** Puts off an item the tick could not inspect, so it does not hold the front of every tick. */
+    deferDueItem: async (item: DispatchItem): Promise<void> => {
+      await putOff(item);
+    },
+
     /**
-     * Records how the Generation a dispatch started ended. Done, a cache hit,
-     * or another run already on it: the head is checked. A refusal for a daily
-     * limit: nothing, so it is tried next tick. Lost access or a repository
-     * grown too large pause a private schedule. Any other failure records the
-     * head as failed: it spent money, so it is not tried again until the head
-     * moves.
+     * Records how the Generation a dispatch started ended. Published or a
+     * cache hit: the head is checked. Another run already on it, which may
+     * publish an older head, a refusal for a daily limit, or a failure before
+     * the run claimed anything, which spent nothing: it is put off and tried
+     * again. Lost access or a repository grown too large pause a private
+     * schedule. Any other failure records the head as failed, not tried again
+     * until it moves: it spent money, or needs a member to fix it.
      */
     recordDispatchOutcome: async (input: DispatchOutcome): Promise<void> => {
-      const { item, head, outcome, failureReason } = input;
-      if (outcome !== "failed") {
+      const { item, head, outcome, revisionId, failure } = input;
+      if (outcome === "published" || outcome === "cache_hit") {
         await recordChecked(db, item, head, nextDue(item));
         return;
       }
-      if (failureReason !== null && isLimitRefusal(failureReason)) return;
-      if (item.kind === "private" && failureReason === "source_unavailable") {
+      if (outcome === "busy" || outcome === "running") {
+        await putOff(item);
+        return;
+      }
+      if (failure !== null && isLimitRefusal(failure.reason)) {
+        await putOff(item);
+        return;
+      }
+      if (failure?.kind === "system" && revisionId === null) {
+        await putOff(item);
+        return;
+      }
+      if (item.kind === "private" && failure?.reason === "source_unavailable") {
         await pause(item.orgId, item.repoId, "source_unavailable");
         return;
       }
-      if (item.kind === "private" && failureReason === "too_large") {
+      if (item.kind === "private" && failure?.reason === "too_large") {
         await pause(item.orgId, item.repoId, "repo_too_large");
         return;
       }
