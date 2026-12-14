@@ -433,6 +433,31 @@ the token usage in `wiki_revisions.token_usage`. A public repository's revision
 is shared by every Organization; a private repository's belongs to the
 Organization that generated it. The API serves them to the web-app.
 
+**Scheduled refresh.** The worker runs it: each time it starts, it creates the
+Temporal Schedule `scheduled-refresh` (or brings it to its build's definition,
+keeping a pause set by hand) and starts one tick, the workflow
+`dispatchRefresh` under the id `dispatch-refresh`. After that a tick runs every
+hour; a tick still running makes the next one skip. A public wiki is checked
+every `SCHEDULED_REFRESH_PUBLIC_INTERVAL_HOURS` (default 168, 7 days) and its
+repository's anonymous readability every
+`SCHEDULED_REFRESH_VISIBILITY_INTERVAL_HOURS` (default 24). A tick takes at most
+`SCHEDULED_REFRESH_ITEMS_PER_TICK` items (default 25) and runs at most
+`SCHEDULED_REFRESH_CONCURRENCY` Generations at once (default 2). The Platform's
+scheduled public wikis spend at most `PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD`
+(default 5) a day, apart from the public wikis members start. Regenerating a
+public wiki needs the platform installation
+(`GITHUB_APP_PLATFORM_INSTALLATION_ID`), which reads the repository's GitHub id
+without an Organization; without it the check is recorded and nothing is
+generated. A private repository's schedule is set on its page by an admin, or
+with `PUT /api/orgs/:orgId/repos/:repoId/refresh-schedule` and
+`{ "intervalHours": 24 }` (from 1 to 2160, or `null` for off).
+
+To run a tick now rather than wait for the hour:
+`docker compose exec temporal temporal schedule trigger --schedule-id scheduled-refresh`.
+To stop the ticks for a while:
+`docker compose exec temporal temporal schedule toggle --schedule-id scheduled-refresh --pause --reason "<why>"`
+(and `--unpause` to start them again; a worker start-up keeps the pause).
+
 ## Web app
 
 `apps/web-app` is a Next.js 16 App Router application (React 19, Tailwind CSS
