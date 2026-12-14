@@ -379,11 +379,28 @@ describe("latestRepoNotice", () => {
   it("finds a valid notice behind more broken rows than one read returns", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const valid = await insert({ createdAt: at(1), type: "generation.failed", payload: failed() });
-    for (let i = 0; i < 45; i++) await insert({ createdAt: at(2), type: "generation.started" });
+    // About the repository, of a Generation type, and with a payload the contract refuses.
+    for (let i = 0; i < 45; i++) {
+      await insert({ createdAt: at(2), payload: { repoId: REPO, outcome: "started" } });
+    }
 
     const notice = await latestRepoNotice(db, { ...A, repoId: REPO });
     expect(notice?.notificationId).toBe(valid);
     expect(notice?.payload).toEqual(failed());
+  });
+
+  it("lists a paused schedule in the inbox, but never as a repository's Generation notice", async () => {
+    const generation = await insert({ createdAt: at(1) });
+    const paused = await insert({
+      createdAt: at(2),
+      type: "refresh.schedule_paused",
+      payload: { repoId: REPO, repoFullName: "acme/api", reason: "source_unavailable" },
+    });
+
+    const list = await listNotifications(db, A);
+    expect(notificationList.parse(list)).toEqual(list);
+    expect(list.notifications.map((notification) => notification.id)).toEqual([paused, generation]);
+    expect((await latestRepoNotice(db, { ...A, repoId: REPO }))?.notificationId).toBe(generation);
   });
 
   it("returns null when the member was told nothing about the repository", async () => {

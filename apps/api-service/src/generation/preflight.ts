@@ -7,6 +7,8 @@ import type { ModelRef } from "../llm/models.js";
 import { loadOrgLlmConfig } from "../llm/org-config.js";
 import { orgPrivateWikiSpentMicros, publicWikiSpentMicros } from "../llm/spend.js";
 import { notify } from "../notifications/notify.js";
+import { recordChecked } from "../refresh/checks.js";
+import { nextDueAt } from "../refresh/due.js";
 import { loadWorkspaceRepo, reconcileVisibility } from "../source/reconcile.js";
 import { resolveSource, type SourceDeps, type SourceResolution } from "../source/resolve.js";
 import { normalizeCommitSha } from "../wiki/identity.js";
@@ -14,7 +16,8 @@ import { claimRevision, findPublishedRevision, linkPublishedRevision } from "../
 import type { RevisionIdentity } from "../wiki/types.js";
 import { FAILURE_TYPE, publicWikisQuotaExceeded, userFixable } from "./failures.js";
 import type { GenerateWikiInput, GenerationJob, PreflightResult } from "./job.js";
-import { membersToNotify } from "./requesters.js";
+import { runPlatformPreflight } from "./platform-preflight.js";
+import { generationRecipients } from "./requesters.js";
 import {
   closeTimedOutRuns,
   countRecentPublicRuns,
@@ -58,8 +61,9 @@ async function resolveModel(
 
 /**
  * Refuses a Generation on Clavis's key that its daily limits leave no room
- * for. A public wiki: once public wikis have spent the Platform's cap in the
- * last 24 hours, then once the Organization has had its daily number of them.
+ * for. A public wiki: once the public wikis members asked for have spent the
+ * Platform's cap in the last 24 hours (the scheduled refresh's spend has a cap
+ * of its own), then once the Organization has had its daily number of them.
  * A private wiki: once the Organization's private wikis have spent its budget.
  * Each limit is reached when what it counts equals it, so 0 refuses all such
  * work.
@@ -73,7 +77,7 @@ async function refuseOverClavisKeyLimits(
   const { price, publicWikisDailyCapMicros, orgPrivateWikisDailyBudgetMicros } =
     config.llm.platformSpend;
   if (source === "public") {
-    const spent = await publicWikiSpentMicros(db, price);
+    const spent = await publicWikiSpentMicros(db, price, "members");
     if (spent >= publicWikisDailyCapMicros) {
       throw userFixable(
         "public_wikis_cap_reached",
@@ -128,8 +132,12 @@ export async function runPreflight(
   deps: PreflightDeps,
   input: PreflightInput,
 ): Promise<PreflightResult> {
+  if ("platform" in input) return runPlatformPreflight(deps, input);
   const { db, config } = deps;
-  const { orgId, repoId, trigger, userId } = input;
+  const { orgId, repoId, trigger } = input;
+  // A run a private schedule started has no member: every member is told how it ends.
+  const userId = "userId" in input ? input.userId : null;
+  const requestedBy = "requestedBy" in input ? input.requestedBy : undefined;
   const execution = executionId(input.workflowId, input.runId);
 
   // Before anything below can refuse, so a run the execution timeout ended
@@ -178,8 +186,21 @@ export async function runPreflight(
   };
   const activeRun = await findActiveRun(db, orgId, execution);
 
+  /**
+   * A member's run that gets as far as the public wiki's claim has read its
+   * head, so it is the wiki's scheduled check too: the next one is a public
+   * interval away. A run refused before that checked nothing.
+   */
+  const recordPublicCheck = async (): Promise<void> => {
+    if (identity.orgId !== null) return;
+    const intervalMs = config.scheduledRefresh.publicIntervalMs;
+    const nextDue = nextDueAt(new Date(), intervalMs, Math.random);
+    await recordChecked(db, { kind: "public", repoId, intervalMs }, commitSha, nextDue);
+  };
+
   /** Serves an already-published revision: no model call, and no quota spent. */
   const cacheHit = async (revisionId: string): Promise<PreflightResult> => {
+    await recordPublicCheck();
     await linkPublishedRevision(db, {
       orgId,
       repoId,
@@ -203,7 +224,7 @@ export async function runPreflight(
       // knows its id: it stays generating until its lease runs out.
       await finishRun(db, { orgId, runId: activeRun, status: "cache_hit", revisionId });
     }
-    for (const member of membersToNotify(input)) {
+    for (const member of await generationRecipients(db, orgId, { trigger, userId, requestedBy })) {
       await notify(db, {
         orgId,
         userId: member,
@@ -214,6 +235,7 @@ export async function runPreflight(
           revisionId,
           outcome: "cache_hit",
           failure: null,
+          ...(trigger === "scheduled" ? { trigger } : {}),
         },
       });
     }
@@ -240,8 +262,9 @@ export async function runPreflight(
     }
   }
 
-  const claim = await claimRevision(db, identity, execution, model.keySource);
+  const claim = await claimRevision(db, identity, execution, model.keySource, "members");
   if (claim.kind === "published") return cacheHit(claim.revisionId);
+  await recordPublicCheck();
   if (claim.kind === "busy") return { kind: "busy" };
 
   const runId = await startRun(db, {
@@ -258,7 +281,7 @@ export async function runPreflight(
     repoId,
     repoFullName: repo.fullName,
     userId,
-    ...(input.requestedBy === undefined ? {} : { requestedBy: input.requestedBy }),
+    ...(requestedBy === undefined ? {} : { requestedBy }),
     trigger,
     revisionId: claim.revisionId,
     revisionOrgId: identity.orgId,

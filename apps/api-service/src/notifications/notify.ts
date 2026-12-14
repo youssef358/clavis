@@ -1,22 +1,25 @@
 import { z } from "zod";
 import {
-  NOTIFICATION_TYPES,
+  GENERATION_NOTIFICATION_TYPES,
   generationNotificationPayload,
+  schedulePausedPayload,
   type GenerationNotificationPayload,
-  type NotificationType,
+  type GenerationNotificationType,
+  type SchedulePausedPayload,
 } from "@clavis/shared";
-import { withOrgContext, type Db } from "../db/client.js";
+import { withOrgContext, type Db, type DbTx } from "../db/client.js";
 import { notifications } from "../db/schema.js";
 
-const notificationType = z.enum(NOTIFICATION_TYPES);
+const generationType = z.enum(GENERATION_NOTIFICATION_TYPES);
 
-export interface NewNotification {
+export type NewNotification = {
   orgId: string;
-  /** Who the notification is for: the member who added or refreshed the repository. */
+  /** Who the notification is for: a member of the Organization. */
   userId: string;
-  type: NotificationType;
-  payload: GenerationNotificationPayload;
-}
+} & (
+  | { type: GenerationNotificationType; payload: GenerationNotificationPayload }
+  | { type: "refresh.schedule_paused"; payload: SchedulePausedPayload }
+);
 
 /**
  * Inserts an in-app notification for one member of an Organization.
@@ -37,13 +40,30 @@ export interface NewNotification {
  * that Temporal retries after this insert committed writes a second row.
  */
 export async function notify(db: Db, n: NewNotification): Promise<void> {
-  const type = notificationType.parse(n.type);
+  await withOrgContext(db, n.orgId, (tx) => notifyIn(tx, n));
+}
+
+/**
+ * The same, inside a transaction already in the Organization's context, so
+ * the notification commits, or rolls back, with what it reports.
+ */
+export async function notifyIn(tx: DbTx, n: NewNotification): Promise<void> {
+  const { type, payload } = parsed(n);
+  await tx.insert(notifications).values({ orgId: n.orgId, userId: n.userId, type, payload });
+}
+
+/** The notification's type and payload, checked against the shared contract. */
+function parsed(n: NewNotification): {
+  type: NewNotification["type"];
+  payload: GenerationNotificationPayload | SchedulePausedPayload;
+} {
+  if (n.type === "refresh.schedule_paused") {
+    return { type: n.type, payload: schedulePausedPayload.parse(n.payload) };
+  }
+  const type = generationType.parse(n.type);
   const payload = generationNotificationPayload.parse(n.payload);
   if ((type === "generation.failed") !== (payload.outcome === "failed")) {
     throw new Error(`a ${type} notification cannot report the outcome "${payload.outcome}"`);
   }
-
-  await withOrgContext(db, n.orgId, async (tx) => {
-    await tx.insert(notifications).values({ orgId: n.orgId, userId: n.userId, type, payload });
-  });
+  return { type, payload };
 }

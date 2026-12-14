@@ -52,6 +52,11 @@ export function refreshApiPath(orgId: string, repoId: string): string {
   return `${workspaceApiPath(orgId)}/${segment(repoId)}/refresh`;
 }
 
+/** PUT: a private repository's refresh schedule, an admin's to set (refreshSchedule). */
+export function refreshScheduleApiPath(orgId: string, repoId: string): string {
+  return `${workspaceApiPath(orgId)}/${segment(repoId)}/refresh-schedule`;
+}
+
 /** GET: the wiki a member is served, with its table of contents (wikiView). */
 export function repoWikiApiPath(orgId: string, repoId: string): string {
   return `${workspaceApiPath(orgId)}/${segment(repoId)}/wiki`;

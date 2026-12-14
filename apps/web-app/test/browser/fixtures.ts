@@ -593,6 +593,11 @@ export const WORKSPACE = workspaceRepoList.parse({
         },
         lastNotice: null,
       },
+      refreshSchedule: {
+        kind: "public",
+        nextDueAt: "2026-11-20T09:00:00.000Z",
+        lastCheckedAt: "2026-11-13T09:00:00.000Z",
+      },
     },
     {
       repoId: REPO_IDS.engine,
@@ -613,6 +618,7 @@ export const WORKSPACE = workspaceRepoList.parse({
         lastFinished: null,
         lastNotice: null,
       },
+      refreshSchedule: { kind: "public", nextDueAt: null, lastCheckedAt: null },
     },
     {
       repoId: REPO_IDS.ledger,
@@ -638,6 +644,13 @@ export const WORKSPACE = workspaceRepoList.parse({
         },
         lastNotice: null,
       },
+      refreshSchedule: {
+        kind: "private",
+        intervalHours: 24,
+        nextDueAt: "2026-11-14T09:00:00.000Z",
+        lastCheckedAt: "2026-11-13T09:00:00.000Z",
+        pausedReason: null,
+      },
     },
   ],
 });
@@ -659,6 +672,11 @@ export const ADDED_WIDGETS = workspaceRepo.parse({
     scope: "public",
   },
   generation: { running: null, lastFinished: null, lastNotice: null },
+  refreshSchedule: {
+    kind: "public",
+    nextDueAt: "2026-11-20T09:00:00.000Z",
+    lastCheckedAt: "2026-11-13T09:00:00.000Z",
+  },
 });
 
 /** What the add answers for acme/widgets: GitHub's metadata, its id, and no Generation started. */

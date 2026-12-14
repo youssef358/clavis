@@ -35,7 +35,7 @@ service's.
 ## How a Generation flows
 
 A Generation turns one repository at one commit into a Wiki Revision. Adding a repository starts
-one, and so does Refresh.
+one, and so does Refresh, whether a member asks or the scheduled refresh does.
 
 1. **The API checks and starts.** It reads the repository's metadata from GitHub, checks its size,
    and starts the Temporal workflow `generateWiki`. Only one runs per Organization and repository;
@@ -89,6 +89,40 @@ when the session started. A later Refresh does not change what the session answe
 Every answer has budgets: model calls, prompt tokens, bytes read and seconds. When the calls or
 the prompt tokens run out, the next step must answer from what was read.
 
+## The scheduled refresh
+
+A Temporal Schedule, `scheduled-refresh`, starts the workflow `dispatchRefresh` every hour. A tick
+still running when the next is due makes that one skip, and a tick missed while Temporal was down
+is caught up only within a minute. The worker creates the Schedule, or brings it to its build's
+definition, each time it starts, then starts one tick.
+
+1. **Visibility.** Each public wiki's repository is read anonymously once a day, four at a time. One
+   that now refuses an anonymous read is recorded private and its public wiki is quarantined, as
+   preflight would; one that git cannot reach is left alone.
+2. **Due items.** Up to 25 schedules due now, most overdue relative to their interval first: the
+   public wikis' from `repos`, every 7 days, and the private schedules' from their Workspace
+   entries, which one SQL function reads across Organizations
+   ([ADR 0014](adr/0014-the-dispatcher-reads-due-schedules-across-organizations.md)).
+3. **The head.** Each item's default-branch head is read, a public one anonymously, a private one
+   as its Organization's own run would. A head that is the one served, the one last checked or the
+   one whose scheduled Generation failed is only recorded as checked.
+4. **The checks.** A moved head goes through a Refresh's checks. A name that now belongs to another
+   repository, a repository too large or one Clavis can no longer read pauses a private schedule
+   and tells every member once; for a public wiki the check is recorded and nothing more. Then the
+   limits: the scheduler's own \$5 a day for public wikis, the quota and the private budget for a
+   private schedule. An item that cannot go ahead (a limit reached, GitHub out of reach) is put
+   off by ten minutes: the next tick takes it again, after the items more overdue.
+5. **The Generation** runs as a child workflow under the repository's usual id, at most two at
+   once. A run already going refuses it, and the item is put off, since that run may publish an
+   older head. A public wiki's run belongs to the Platform and is recorded in
+   `platform_refresh_runs`; a private one is a Generation Run of its Organization, and every member
+   is told how it ends. A failure that spent money, or that a member must fix, marks the head as
+   failed, not tried again until it moves; one before the run claimed anything is put off. After 50
+   minutes a tick starts nothing new, and it waits for the runs it started.
+
+Every read and write is an Activity; the workflow only sequences them, and the database holds the
+state, so a tick that fails is simply started over by the next.
+
 ## Tenancy and row-level security
 
 Clavis keeps Organizations apart in Postgres itself, not only in application code.
@@ -123,8 +157,9 @@ Clavis keeps Organizations apart in Postgres itself, not only in application cod
 - **An Organization's own key** (OpenRouter) is stored encrypted with AES-256-GCM under
   `MASTER_KEY`, checked with the provider before it is saved, and never returned by the API.
 - **Where Clavis pays, it limits in dollars,** each over a rolling 24 hours, priced from the token
-  usage already stored on revisions and answers: \$5 a day of public wikis for the whole platform,
-  \$5 of private wikis and \$1 of questions per Organization. Each revision and answer records which
+  usage already stored on revisions and answers: \$5 a day of public wikis members start, for the
+  whole platform, another \$5 of public wikis the scheduled refresh starts, and \$5 of private wikis
+  and \$1 of questions per Organization. Each revision and answer records which
   key paid, so the sums read the right rows. A limit refuses new work; running work finishes.
 - **Clavis's key runs Qwen3 235B on Amazon Bedrock**
   ([ADR 0013](adr/0013-clavis-key-runs-on-bedrock-in-production.md)); OpenRouter works too.
@@ -148,18 +183,19 @@ checkout. So there is nothing for a sandbox to contain, and Clavis hardens the r
 
 Each decision is recorded as an ADR in [docs/adr](adr): what was decided, why, and what follows.
 
-| ADR                                                                   | Decision                                                                                    |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| [0001](adr/0001-agentic-search-no-embeddings.md)                      | Agents search git checkouts with tools; no embeddings, no vector store.                     |
-| [0002](adr/0002-org-scoped-private-revisions.md)                      | Public wikis are shared by everyone; private ones belong to one Organization.               |
-| [0003](adr/0003-temporal-for-generation-pipeline.md)                  | Generations run on Temporal, for durable execution with per-step retries.                   |
-| [0004](adr/0004-platform-key-public-byok-private.md)                  | Clavis's key pays for public repositories; Organizations can bring their own.               |
-| [0005](adr/0005-no-sandbox-hardened-readonly-tools.md)                | No execution sandbox: the agents' tools are read-only and hardened.                         |
-| [0006](adr/0006-auth-tables-not-under-rls.md)                         | Better Auth's tables are outside row-level security; membership is checked in middleware.   |
-| [0007](adr/0007-web-app-and-api-share-one-origin.md)                  | The web-app and the API share one origin, through Next's rewrites.                          |
-| [0008](adr/0008-chat-runs-in-its-own-service.md)                      | Chat runs in its own service, so the API holds no model key and clones nothing.             |
-| [0009](adr/0009-chat-answers-arrive-through-a-final-tool.md)          | An answer arrives through a final `answer` tool, with structured sources.                   |
-| [0010](adr/0010-one-organization-per-account.md)                      | An account belongs to exactly one Organization.                                             |
-| [0011](adr/0011-clavis-key-for-private-repositories-within-limits.md) | Clavis's key may pay for private repositories, within dollar limits.                        |
-| [0012](adr/0012-public-github-reads-use-installation-tokens.md)       | Public GitHub reads use the GitHub App's installation tokens, not a member's sign-in token. |
-| [0013](adr/0013-clavis-key-runs-on-bedrock-in-production.md)          | Clavis's key runs on Amazon Bedrock.                                                        |
+| ADR                                                                         | Decision                                                                                         |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| [0001](adr/0001-agentic-search-no-embeddings.md)                            | Agents search git checkouts with tools; no embeddings, no vector store.                          |
+| [0002](adr/0002-org-scoped-private-revisions.md)                            | Public wikis are shared by everyone; private ones belong to one Organization.                    |
+| [0003](adr/0003-temporal-for-generation-pipeline.md)                        | Generations run on Temporal, for durable execution with per-step retries.                        |
+| [0004](adr/0004-platform-key-public-byok-private.md)                        | Clavis's key pays for public repositories; Organizations can bring their own.                    |
+| [0005](adr/0005-no-sandbox-hardened-readonly-tools.md)                      | No execution sandbox: the agents' tools are read-only and hardened.                              |
+| [0006](adr/0006-auth-tables-not-under-rls.md)                               | Better Auth's tables are outside row-level security; membership is checked in middleware.        |
+| [0007](adr/0007-web-app-and-api-share-one-origin.md)                        | The web-app and the API share one origin, through Next's rewrites.                               |
+| [0008](adr/0008-chat-runs-in-its-own-service.md)                            | Chat runs in its own service, so the API holds no model key and clones nothing.                  |
+| [0009](adr/0009-chat-answers-arrive-through-a-final-tool.md)                | An answer arrives through a final `answer` tool, with structured sources.                        |
+| [0010](adr/0010-one-organization-per-account.md)                            | An account belongs to exactly one Organization.                                                  |
+| [0011](adr/0011-clavis-key-for-private-repositories-within-limits.md)       | Clavis's key may pay for private repositories, within dollar limits.                             |
+| [0012](adr/0012-public-github-reads-use-installation-tokens.md)             | Public GitHub reads use the GitHub App's installation tokens, not a member's sign-in token.      |
+| [0013](adr/0013-clavis-key-runs-on-bedrock-in-production.md)                | Clavis's key runs on Amazon Bedrock.                                                             |
+| [0014](adr/0014-the-dispatcher-reads-due-schedules-across-organizations.md) | The scheduled refresh reads due private schedules across Organizations through one SQL function. |

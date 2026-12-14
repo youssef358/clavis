@@ -7,7 +7,7 @@ import {
   uiMessageChunkSchema,
   type UIMessageChunk,
 } from "ai";
-import { publicWikiList } from "@clavis/shared";
+import { publicWikiList, refreshSchedule } from "@clavis/shared";
 import { beforeEach, describe, expect, it } from "vitest";
 import { messageText, type ClavisChatMessage } from "@/lib/chat";
 import {
@@ -411,6 +411,30 @@ describe("the browser tests' stub api-service", () => {
     }
     expect(answer("POST", `${ORG_API}/invitations`, ADA, "not json").refused).toBe(true);
     expect(invite({ githubLogin: "ghopper", role: "member" }, CHARLES).unserved).toBe(true);
+  });
+
+  it("answers an admin's refresh schedule of a private repository, and refuses the rest", () => {
+    const schedule = (repoId: string, body: unknown, cookie = ADA) =>
+      answer("PUT", `${ORG_API}/repos/${repoId}/refresh-schedule`, cookie, JSON.stringify(body));
+    const before = Date.now();
+    const saved = schedule(REPO_IDS.ledger, { intervalHours: 72 });
+    expect(saved.status).toBe(200);
+    const body = refreshSchedule.parse(saved.body);
+    expect(body).toMatchObject({ kind: "private", intervalHours: 72, pausedReason: null });
+    expect(Date.parse(body.nextDueAt!) - before).toBeGreaterThanOrEqual(72 * 3_600_000);
+    expect(schedule(REPO_IDS.ledger, { intervalHours: null }).body).toMatchObject({
+      intervalHours: null,
+      nextDueAt: null,
+    });
+    expect(schedule(REPO_IDS.ledger, { intervalHours: 24 }, CHARLES).status).toBe(403);
+    expect(schedule(REPO_IDS.widgets, { intervalHours: 24 })).toMatchObject({
+      status: 409,
+      body: { error: "public_repository" },
+    });
+    expect(schedule(REPO_IDS.ledger, { intervalHours: 0 })).toMatchObject({
+      status: 400,
+      refused: true,
+    });
   });
 
   it("finds a Workspace entry by its name, ignoring case, and refuses a name it does not hold", () => {

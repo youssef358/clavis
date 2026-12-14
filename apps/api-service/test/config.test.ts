@@ -10,6 +10,7 @@ import {
   parseMigrateConfig,
   parseWorkerConfig,
   platformKeyLine,
+  PROCESS_VARIABLES,
 } from "../src/config.js";
 import { REPO_ROOT } from "../src/paths.js";
 import { DEFAULT_TOOL_LIMITS } from "../src/tools/repo-tools.js";
@@ -1104,5 +1105,102 @@ describe("parseMigrateConfig", () => {
     expect(rejected(() => parseMigrateConfig({ DATABASE_URL_MIGRATIONS: "" }))).toEqual([
       "DATABASE_URL_MIGRATIONS",
     ]);
+  });
+});
+
+describe("parseWorkerConfig — scheduled refresh", () => {
+  const SETTINGS = [
+    "PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD",
+    "SCHEDULED_REFRESH_PUBLIC_INTERVAL_HOURS",
+    "SCHEDULED_REFRESH_VISIBILITY_INTERVAL_HOURS",
+    "SCHEDULED_REFRESH_ITEMS_PER_TICK",
+    "SCHEDULED_REFRESH_CONCURRENCY",
+  ] as const;
+  const HOUR_MS = 60 * 60 * 1000;
+
+  it("defaults to its own $5 a day, a week, a day, 25 items and 2 at once", () => {
+    const blank = Object.fromEntries(SETTINGS.map((name) => [name, ""]));
+    // Unset, and set but empty (`NAME=` in .env), both mean the default.
+    for (const env of [{}, blank]) {
+      expect(parseWorkerConfig({ ...validWorkerEnv, ...env }).scheduledRefresh).toEqual({
+        dailyCapMicros: 5_000_000,
+        publicIntervalMs: 168 * HOUR_MS,
+        visibilityIntervalMs: 24 * HOUR_MS,
+        itemsPerTick: 25,
+        concurrency: 2,
+      });
+    }
+  });
+
+  it("reads the operator's values", () => {
+    const config = parseWorkerConfig({
+      ...validWorkerEnv,
+      PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD: "2.5",
+      SCHEDULED_REFRESH_PUBLIC_INTERVAL_HOURS: "72",
+      SCHEDULED_REFRESH_VISIBILITY_INTERVAL_HOURS: "6",
+      SCHEDULED_REFRESH_ITEMS_PER_TICK: "10",
+      SCHEDULED_REFRESH_CONCURRENCY: "1",
+    }).scheduledRefresh;
+    expect(config).toEqual({
+      dailyCapMicros: 2_500_000,
+      publicIntervalMs: 72 * HOUR_MS,
+      visibilityIntervalMs: 6 * HOUR_MS,
+      itemsPerTick: 10,
+      concurrency: 1,
+    });
+  });
+
+  it("accepts a cap of 0, which refuses every scheduled public Generation", () => {
+    const config = parseWorkerConfig({
+      ...validWorkerEnv,
+      PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD: "0",
+    }).scheduledRefresh;
+    expect(config.dailyCapMicros).toBe(0);
+  });
+
+  it("refuses a negative cap and anything but a positive integer elsewhere", () => {
+    const name = "PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD";
+    for (const value of ["-1", "lots", "Infinity"]) {
+      expect(rejected(() => parseWorkerConfig({ ...validWorkerEnv, [name]: value }))).toEqual([
+        name,
+      ]);
+    }
+    for (const other of SETTINGS.filter((setting) => setting !== name)) {
+      for (const value of ["0", "-2", "1.5", "often"]) {
+        expect(rejected(() => parseWorkerConfig({ ...validWorkerEnv, [other]: value }))).toEqual([
+          other,
+        ]);
+      }
+    }
+  });
+
+  it("leaves the cap apart from the members' public-wiki cap", () => {
+    const config = parseWorkerConfig({
+      ...validWorkerEnv,
+      PLATFORM_PUBLIC_WIKIS_DAILY_CAP_USD: "3",
+      PLATFORM_SCHEDULED_REFRESH_DAILY_CAP_USD: "7",
+    });
+    expect(config.llm.platformSpend.publicWikisDailyCapMicros).toBe(3_000_000);
+    expect(config.scheduledRefresh.dailyCapMicros).toBe(7_000_000);
+  });
+
+  it("gives the worker the platform installation, which reads public repositories' metadata", () => {
+    expect(parseWorkerConfig(validWorkerEnv).githubPlatformInstallationId).toBeNull();
+    expect(
+      parseWorkerConfig({ ...validWorkerEnv, GITHUB_APP_PLATFORM_INSTALLATION_ID: " 98765432 " })
+        .githubPlatformInstallationId,
+    ).toBe("98765432");
+    expect(
+      rejected(() =>
+        parseWorkerConfig({ ...validWorkerEnv, GITHUB_APP_PLATFORM_INSTALLATION_ID: "inst-1" }),
+      ),
+    ).toEqual(["GITHUB_APP_PLATFORM_INSTALLATION_ID"]);
+  });
+
+  it("is read by the worker alone", () => {
+    const bad = Object.fromEntries(SETTINGS.map((name) => [name, "lots"]));
+    expect(rejected(() => parseApiConfig({ ...validEnv, ...bad }))).toEqual([]);
+    expect(rejected(() => parseChatConfig({ ...validChatEnv, ...bad }))).toEqual([]);
+    expect(PROCESS_VARIABLES.worker).toEqual(expect.arrayContaining([...SETTINGS]));
   });
 });

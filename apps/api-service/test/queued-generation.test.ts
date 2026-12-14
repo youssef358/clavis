@@ -7,7 +7,7 @@ import { historyToJSON } from "@temporalio/common/lib/proto-utils.js";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { bundleWorkflowCode, Worker, type WorkflowBundleWithSourceMap } from "@temporalio/worker";
 import type {
-  GenerateWikiInput,
+  MemberGenerationInput,
   GenerationQueue,
   GenerationRequest,
 } from "../src/generation/job.js";
@@ -112,7 +112,7 @@ describe("queuedGeneration", () => {
   it("starts one fresh Generation for every member who asked, once the running one ends", async () => {
     const worker = await createWorker();
     const starter = createGenerationStarter(env.client);
-    const added: GenerateWikiInput = {
+    const added: MemberGenerationInput = {
       orgId: "org_queue",
       repoId: "repo_queue",
       trigger: "add",
@@ -207,7 +207,7 @@ describe("queuedGeneration", () => {
     try {
       const worker = await createWorker(own);
       const starter = createGenerationStarter(own.client);
-      const running: GenerateWikiInput = {
+      const running: MemberGenerationInput = {
         orgId: "org_long",
         repoId: "repo_long",
         trigger: "add",

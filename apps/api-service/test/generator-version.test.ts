@@ -70,12 +70,12 @@ describe("generation job types", () => {
       pageConcurrency: 4,
     } satisfies GenerationJob;
 
-    expectTypeOf<RunTrigger>().toEqualTypeOf<"add" | "refresh">();
+    expectTypeOf<RunTrigger>().toEqualTypeOf<"add" | "refresh" | "scheduled">();
     expectTypeOf<PreflightResult["kind"]>().toEqualTypeOf<"cache_hit" | "busy" | "generate">();
     expectTypeOf<OutlineSummary["pages"][number]["kind"]>().toEqualTypeOf<OutlinePageKind>();
     expectTypeOf<FailureInfo["detail"]>().toEqualTypeOf<string | null>();
     expectTypeOf<GenerateWikiResult["outcome"]>().toEqualTypeOf<
-      "published" | "cache_hit" | "failed"
+      "published" | "cache_hit" | "failed" | "busy"
     >();
     expect(job.generatorVersion).toBe(generatorVersionFor(job.model.provider, job.model.modelId));
   });

@@ -11,7 +11,7 @@ import {
 } from "../src/github/client.js";
 import { withOrgContext, type Db } from "../src/db/client.js";
 import { repos } from "../src/db/schema.js";
-import type { GenerateWikiInput } from "../src/generation/job.js";
+import type { MemberGenerationInput } from "../src/generation/job.js";
 import { recordInstallation } from "../src/github/installations.js";
 import type { GenerationStarter } from "../src/temporal/client.js";
 import { generationWorkflowId } from "../src/temporal/ids.js";
@@ -172,7 +172,7 @@ const fakeGithub: GithubClient = {
 };
 
 /** Every start the API asked for, in order. */
-const starts: GenerateWikiInput[] = [];
+const starts: MemberGenerationInput[] = [];
 /** No worker runs in this file, so a started run never finishes. */
 const running = new Set<string>();
 

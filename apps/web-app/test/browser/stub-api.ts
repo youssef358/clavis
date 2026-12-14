@@ -1,7 +1,12 @@
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { invitationInput, type WorkspaceRepoList } from "@clavis/shared";
+import {
+  invitationInput,
+  refreshScheduleInput,
+  type RefreshSchedule,
+  type WorkspaceRepoList,
+} from "@clavis/shared";
 import {
   ACCOUNTS,
   ADDED_WIDGETS,
@@ -245,6 +250,49 @@ const INVITATION_ROUTE = /^\/api\/account\/invitations\/([^/]+)$/;
 const ORG_ROUTE = /^\/api\/orgs\/([^/]+)\/(.+)$/;
 const REPO_ROUTE = /^repos\/([^/]+)\/(generation|wiki)(?:\/pages\/([a-z0-9-]+))?$/;
 const WORKSPACE_ENTRY_ROUTE = /^workspace\/([^/]+)\/([^/]+)$/;
+const SCHEDULE_ROUTE = /^repos\/([^/]+)\/refresh-schedule$/;
+
+/** api-service's 409 for a schedule of a public repository, which is Clavis's own. */
+const PUBLIC_SCHEDULE: StubAnswer = {
+  status: 409,
+  body: {
+    error: "public_repository",
+    message: "Clavis checks a public repository for new commits itself, every 7 days.",
+  },
+};
+
+/**
+ * A private repository's schedule as api-service's PUT answers it: first due one interval from
+ * now, or at once when it resumes a pause. The stub keeps nothing: the Workspace list shows the
+ * fixture's schedule again on the next read.
+ */
+function setSchedule(
+  workspace: WorkspaceRepoList,
+  repoId: string,
+  admin: boolean,
+  body: string,
+): StubAnswer {
+  if (!admin) return refusal("forbidden_role");
+  const input = refreshScheduleInput.safeParse(parseJson(body));
+  if (!input.success) return { ...refusal("invalid_body"), refused: true };
+  const entry = workspace.repos.find((held) => held.repoId === repoId);
+  if (!entry) return NOT_IN_WORKSPACE;
+  const current = entry.refreshSchedule;
+  if (current.kind === "public") return PUBLIC_SCHEDULE;
+  const { intervalHours } = input.data;
+  const now = Date.now();
+  const due =
+    intervalHours === null
+      ? null
+      : new Date(current.pausedReason === null ? now + intervalHours * 3_600_000 : now);
+  const saved: RefreshSchedule = {
+    ...current,
+    intervalHours,
+    nextDueAt: due?.toISOString() ?? null,
+    pausedReason: null,
+  };
+  return ok(saved);
+}
 
 /**
  * Who a request is from: the persona its session cookie names (`<persona>.signature`), Ada for
@@ -266,9 +314,10 @@ export function personaOf(cookie: string | undefined): Persona | null {
  * a page, a status or a name that does not exist is api-service's 404; a route the stub does not
  * serve is a 404 marked `unserved`; a listing query api-service refuses is its 400, marked
  * `refused`. A search for FAILING_SEARCH answers a 500 on purpose, which is not recorded as
- * unexpected. The writes it serves are set-active, an invitation from Acme's admin and the add
- * of acme/widgets from its public wiki, which the stub keeps until it restarts; it parses their
- * `body` as api-service does.
+ * unexpected. The writes it serves are set-active, an invitation from Acme's admin, the add
+ * of acme/widgets from its public wiki, which the stub keeps until it restarts, and a private
+ * repository's refresh schedule, which it does not keep; it parses their `body` as api-service
+ * does.
  */
 export function answer(
   method: string,
@@ -340,6 +389,8 @@ export function answer(
       if (!input.success) return { ...refusal("invalid_body"), refused: true };
       return { status: 201, body: createdInvitation(input.data, new Date().toISOString()) };
     }
+    const schedule = SCHEDULE_ROUTE.exec(rest);
+    if (method === "PUT" && schedule) return setSchedule(workspace, schedule[1] ?? "", admin, body);
     if (method === "POST" && rest === "repos") {
       if (refOf(body) === EXPIRED_SIGN_IN_REF) return GITHUB_SIGN_IN_EXPIRED;
       return addFromPublicWiki(orgId, workspace, body);

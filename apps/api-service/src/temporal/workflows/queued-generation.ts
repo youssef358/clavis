@@ -10,7 +10,7 @@ import {
 } from "@temporalio/workflow";
 // Type-only, as everything internal in workflow code: the bundler erases it.
 import type {
-  GenerateWikiInput,
+  MemberGenerationInput,
   GenerationQueue,
   GenerationRequest,
 } from "../../generation/job.js";
@@ -45,7 +45,10 @@ const LONGEST_RUN_WAIT_MS = 6 * 60 * 60_000;
  * The input of the fresh Generation: the first request's member and trigger, and every other
  * member who asked, once each, to be told as that member is.
  */
-function freshRun(queue: GenerationQueue, batch: GenerationRequest[]): GenerateWikiInput | null {
+function freshRun(
+  queue: GenerationQueue,
+  batch: GenerationRequest[],
+): MemberGenerationInput | null {
   const [first] = batch;
   if (first === undefined) return null;
   const others = [...new Set(batch.map((request) => request.userId))].filter(

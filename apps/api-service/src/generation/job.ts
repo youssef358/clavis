@@ -4,14 +4,14 @@
 import type { ModelRef } from "../llm/models.js";
 import type { OutlinePageKind } from "../wiki/types.js";
 
-/** What started a Generation: adding the repository, or a user's Refresh. */
-export type RunTrigger = "add" | "refresh";
+/** What started a Generation: adding the repository, a member's Refresh, or a private schedule. */
+export type RunTrigger = "add" | "refresh" | "scheduled";
 
-/** The generateWiki workflow's argument, as the API (or the queue, queuedGeneration) starts it. */
-export interface GenerateWikiInput {
+/** A Generation a member asked for, as the API (or the queue, queuedGeneration) starts it. */
+export interface MemberGenerationInput {
   orgId: string;
   repoId: string;
-  trigger: RunTrigger;
+  trigger: "add" | "refresh";
   /** The member who triggered it; notifications go to them. */
   userId: string;
   /**
@@ -21,10 +21,33 @@ export interface GenerateWikiInput {
   requestedBy?: string[];
 }
 
+/**
+ * The scheduled refresh of a public wiki, a run of the Platform itself: no Organization, no
+ * member, paid from the scheduler's own daily cap, and recorded in platform_refresh_runs.
+ */
+export interface PlatformGenerationInput {
+  platform: true;
+  repoId: string;
+}
+
+/**
+ * A run of an Organization's private schedule: no member asked for it, so every member is told
+ * how it ends, and it counts toward the Organization's quota and private budget as a Refresh does.
+ */
+export interface ScheduledGenerationInput {
+  orgId: string;
+  repoId: string;
+  trigger: "scheduled";
+}
+
+/** The generateWiki workflow's argument. */
+export type GenerateWikiInput =
+  MemberGenerationInput | ScheduledGenerationInput | PlatformGenerationInput;
+
 /** A member's ask for a Generation that found one running: the queue's signal. */
 export interface GenerationRequest {
   userId: string;
-  trigger: RunTrigger;
+  trigger: "add" | "refresh";
 }
 
 /** The queuedGeneration workflow's argument, as the API starts it. */
@@ -44,10 +67,12 @@ export interface GenerationQueue {
  * minted inside the activity that clones.
  */
 export interface GenerationJob {
-  orgId: string;
+  /** The Organization that asked; null for a Platform run. */
+  orgId: string | null;
   repoId: string;
   repoFullName: string;
-  userId: string;
+  /** The member who asked; null for a Platform run. */
+  userId: string | null;
   /** GenerateWikiInput.requestedBy; absent from a job a worker of older code handed over. */
   requestedBy?: string[];
   trigger: RunTrigger;
@@ -59,7 +84,10 @@ export interface GenerationJob {
    * claim-checked write must name.
    */
   claimant: string;
-  /** The generation_runs row this attempt is counted under (not Temporal's run id). */
+  /**
+   * The row this attempt is counted under (not Temporal's run id): in generation_runs, or in
+   * platform_refresh_runs for a Platform run.
+   */
   runId: string;
   /** Normalised: 40 lowercase hex characters. */
   commitSha: string;
@@ -103,7 +131,8 @@ export interface FailureInfo {
  * workflow error, so the workflow completes with `outcome: "failed"`.
  */
 export interface GenerateWikiResult {
-  outcome: "published" | "cache_hit" | "failed";
+  /** "busy": a Platform run found another run generating the same revision, and did nothing. */
+  outcome: "published" | "cache_hit" | "failed" | "busy";
   revisionId: string | null;
   failure: FailureInfo | null;
 }

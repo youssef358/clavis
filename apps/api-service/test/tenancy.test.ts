@@ -881,9 +881,10 @@ describe("one Organization per account (ADR 0010)", () => {
     );
   });
 
-  it("keeps RLS off only the auth tables, the invitations beside them, and repos", async () => {
-    // Better Auth's tables and org_invitations are read before an org context exists, and
-    // repos is global. Any other table without RLS is a mistake.
+  it("keeps RLS off only the auth tables, the invitations beside them, and the global tables", async () => {
+    // Better Auth's tables and org_invitations are read before an org context exists; repos is
+    // global, and so are the Platform's own runs of the scheduled refresh, which belong to no
+    // Organization. Any other table without RLS is a mistake.
     const rows = await db.execute<{ relname: string }>(sql`
       select c.relname
       from pg_class c
@@ -897,6 +898,7 @@ describe("one Organization per account (ADR 0010)", () => {
       "member",
       "org_invitations",
       "organization",
+      "platform_refresh_runs",
       "repos",
       "session",
       "user",
@@ -973,5 +975,111 @@ describe("shared Chat Sessions (ADR 0010)", () => {
     expect(
       await listChatSessions(db, { orgId: ORG_A, userId: "user_shared_admin", repoId }),
     ).toEqual({ sessions: [], nextCursor: null });
+  });
+});
+
+describe("due_private_refreshes (the scheduled refresh's one read across Organizations)", () => {
+  let dueA: string;
+  let dueB: string;
+  let laterA: string;
+
+  beforeAll(async () => {
+    const inserted = await db
+      .insert(repos)
+      .values(
+        ["due-a", "due-b", "later-a", "off-b"].map((name) => ({
+          githubId: `${name}-${randomUUID()}`,
+          fullName: `acme/${name}`,
+          visibility: "private" as const,
+          defaultBranch: "main",
+        })),
+      )
+      .returning({ id: repos.id });
+    const [a, b, later, off] = inserted.map((row) => row.id);
+    dueA = a!;
+    dueB = b!;
+    laterA = later!;
+    const now = Date.now();
+    const hours = (count: number) => new Date(now + count * 60 * 60 * 1000);
+    await withOrgContext(db, ORG_A, (tx) =>
+      tx.insert(workspaceRepos).values([
+        // Due one hour ago on a 2-hour schedule: half its interval overdue.
+        {
+          orgId: ORG_A,
+          repoId: dueA,
+          addedBy: "user_a",
+          refreshIntervalHours: 2,
+          refreshDueAt: hours(-1),
+        },
+        {
+          orgId: ORG_A,
+          repoId: laterA,
+          addedBy: "user_a",
+          refreshIntervalHours: 24,
+          refreshDueAt: hours(5),
+        },
+      ]),
+    );
+    await withOrgContext(db, ORG_B, (tx) =>
+      tx.insert(workspaceRepos).values([
+        // Due 3 hours ago on a weekly schedule: far less of its interval overdue.
+        {
+          orgId: ORG_B,
+          repoId: dueB,
+          addedBy: "user_b",
+          refreshIntervalHours: 168,
+          refreshDueAt: hours(-3),
+        },
+        { orgId: ORG_B, repoId: off!, addedBy: "user_b" },
+      ]),
+    );
+  });
+
+  /** What the function lists for this test's repositories, from `orgId`'s context. */
+  async function dueFrom(orgId: string | null) {
+    const rows = await withOrgContext(db, orgId, (tx) =>
+      tx.execute<Record<string, unknown>>(sql`SELECT * FROM due_private_refreshes(now(), 100)`),
+    );
+    return rows.filter((row) => [dueA, dueB, laterA].includes(row.repo_id as string));
+  }
+
+  it("lists due schedules of every Organization, from any context, most overdue first", async () => {
+    for (const context of [null, ORG_A, ORG_B]) {
+      const due = await dueFrom(context);
+      expect(due.map((row) => [row.org_id, row.repo_id])).toEqual([
+        [ORG_A, dueA],
+        [ORG_B, dueB],
+      ]);
+    }
+  });
+
+  it("returns ids and times only", async () => {
+    const [row] = await dueFrom(null);
+    expect(Object.keys(row!).sort()).toEqual([
+      "org_id",
+      "refresh_due_at",
+      "refresh_interval_hours",
+      "repo_id",
+    ]);
+  });
+
+  it("leaves the platform context blind to the workspace entries themselves", async () => {
+    const seen = await withOrgContext(db, null, (tx) =>
+      tx.select({ repoId: workspaceRepos.repoId }).from(workspaceRepos),
+    );
+    expect(seen).toEqual([]);
+  });
+
+  it("leaves out paused and broken entries", async () => {
+    await withOrgContext(db, ORG_B, (tx) =>
+      tx
+        .update(workspaceRepos)
+        .set({ refreshPausedReason: "source_unavailable" })
+        .where(eq(workspaceRepos.repoId, dueB)),
+    );
+    await withOrgContext(db, ORG_A, (tx) =>
+      tx.update(workspaceRepos).set({ status: "broken" }).where(eq(workspaceRepos.repoId, dueA)),
+    );
+    expect(await dueFrom(null)).toEqual([]);
   });
 });

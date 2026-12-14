@@ -19,6 +19,9 @@ import {
   wikiTocEntry,
   wikiView,
   workspaceRepo,
+  refreshSchedule,
+  refreshScheduleInput,
+  REFRESH_INTERVAL_HOURS_MAX,
   workspaceRepoList,
   workspaceRepoName,
 } from "../src/index.js";
@@ -91,6 +94,15 @@ const repo = {
   status: "active",
   wiki: summary,
   generation: status,
+  refreshSchedule: { kind: "public", nextDueAt: AT, lastCheckedAt: AT },
+};
+
+const privateSchedule = {
+  kind: "private",
+  intervalHours: 24,
+  nextDueAt: AT,
+  lastCheckedAt: null,
+  pausedReason: "source_unavailable",
 };
 
 const tocEntry = {
@@ -143,6 +155,8 @@ const strict: Array<{ name: string; schema: z.ZodType; sample: Record<string, un
   { name: "wikiSummary", schema: wikiSummary, sample: summary },
   { name: "workspaceRepo", schema: workspaceRepo, sample: repo },
   { name: "workspaceRepoList", schema: workspaceRepoList, sample: { repos: [repo] } },
+  { name: "refreshSchedule", schema: refreshSchedule, sample: privateSchedule },
+  { name: "refreshScheduleInput", schema: refreshScheduleInput, sample: { intervalHours: 24 } },
   {
     name: "repoAdded",
     schema: repoAdded,
@@ -471,5 +485,16 @@ describe("workspaceRepoName", () => {
     expect(
       accepts(workspaceRepoName, { repoId: REPO_ID, fullName: "acme/widgets", extra: 1 }),
     ).toBe(false);
+  });
+});
+
+describe("refreshScheduleInput", () => {
+  it("takes a whole number of hours from 1 to 90 days, or null for off", () => {
+    for (const intervalHours of [1, 24, REFRESH_INTERVAL_HOURS_MAX, null]) {
+      expect(refreshScheduleInput.safeParse({ intervalHours }).success).toBe(true);
+    }
+    for (const intervalHours of [0, REFRESH_INTERVAL_HOURS_MAX + 1, 1.5, "24", undefined]) {
+      expect(refreshScheduleInput.safeParse({ intervalHours }).success).toBe(false);
+    }
   });
 });

@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { NOTIFICATION_TYPES, generationNotificationPayload } from "../src/index.js";
+import {
+  GENERATION_NOTIFICATION_TYPES,
+  NOTIFICATION_TYPES,
+  generationNotificationPayload,
+  schedulePausedPayload,
+} from "../src/index.js";
 
 const published = {
   repoId: "8a1f0c52-5d0e-4a8e-9a4c-2f1f8f7f6b11",
@@ -28,8 +33,29 @@ function problems(payload: unknown): string[] {
 }
 
 describe("notification types", () => {
-  it("names exactly the two generation outcomes", () => {
-    expect(NOTIFICATION_TYPES).toEqual(["generation.succeeded", "generation.failed"]);
+  it("names the two generation outcomes and a paused automatic refresh", () => {
+    expect(NOTIFICATION_TYPES).toEqual([
+      "generation.succeeded",
+      "generation.failed",
+      "refresh.schedule_paused",
+    ]);
+    expect(GENERATION_NOTIFICATION_TYPES).toEqual(["generation.succeeded", "generation.failed"]);
+  });
+});
+
+describe("schedulePausedPayload", () => {
+  it("takes the repository and a reason, and nothing else", () => {
+    const paused = { repoId: "r", repoFullName: "acme/api", reason: "source_unavailable" };
+    expect(schedulePausedPayload.parse(paused)).toEqual(paused);
+    expect(schedulePausedPayload.safeParse({ ...paused, reason: "" }).success).toBe(false);
+    expect(schedulePausedPayload.safeParse({ ...paused, outcome: "failed" }).success).toBe(false);
+  });
+});
+
+describe("generationNotificationPayload's trigger", () => {
+  it("is absent, or names a scheduled run", () => {
+    expect(problems({ ...published, trigger: "scheduled" })).toEqual([]);
+    expect(problems({ ...published, trigger: "refresh" })).not.toEqual([]);
   });
 });
 

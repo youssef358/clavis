@@ -32,11 +32,15 @@ The background pipeline that reads a repository at a specific commit and produce
 _Avoid_: indexing, ingestion, scanning
 
 **Refresh**:
-A user-triggered Generation of a repository at its current default-branch HEAD. When a published Wiki Revision already exists for that commit and the current Generator Version, nothing is regenerated: the Refresh is a free cache-hit Generation Run, and the member who asked is still notified. A Refresh that finds a Generation of the repository running waits for it: one fresh Generation Run starts once it ends, for every member who asked meanwhile, and each is notified.
+A Generation of a repository at its current default-branch HEAD, asked for by a member or started by a Scheduled refresh. When a published Wiki Revision already exists for that commit and the current Generator Version, nothing is regenerated: the Refresh is a free cache-hit Generation Run, and the member who asked is still notified. A Refresh that finds a Generation of the repository running waits for it: one fresh Generation Run starts once it ends, for every member who asked meanwhile, and each is notified.
 _Avoid_: re-index, sync, update
 
+**Scheduled refresh**:
+A Refresh no member asked for, started by an hourly dispatcher when a repository is due and its default-branch HEAD has moved since the wiki it serves. A public repository's wiki is checked by the Platform every 7 days, the same for every Organization; its runs are the Platform's own and count against the scheduler's own public-wiki cap. A private repository's schedule is its Organization's: off until an admin sets an interval, from 1 hour to 90 days; its runs are Generation Runs like a member's, every member is told how each ends, and it pauses, telling every member once, when Clavis can no longer read the repository, it grows too large or its name now belongs to another repository. A head whose scheduled Generation failed is not tried again until it moves. A push never starts one.
+_Avoid_: cron, sync, auto-update
+
 **Generation Run**:
-One attempt by an Organization to generate a repository at one commit, started by Adding a Repository to a Workspace or by a Refresh: it either finds the Wiki Revision for that commit already published (a cache hit) or generates it. Generation Runs are what the per-Organization Generation quota counts, failed runs included and cache hits never; an attempt refused up front (lost access, no LLM Configuration, the quota reached) is not a Generation Run.
+One attempt by an Organization to generate a repository at one commit, started by Adding a Repository to a Workspace, by a member's Refresh or by its private schedule: it either finds the Wiki Revision for that commit already published (a cache hit) or generates it. Generation Runs are what the per-Organization Generation quota counts, failed runs included and cache hits never; an attempt refused up front (lost access, no LLM Configuration, the quota reached) is not a Generation Run. The Platform's scheduled runs of public wikis belong to no Organization and are not Generation Runs.
 _Avoid_: job, build
 
 **Repository**:
@@ -91,7 +95,7 @@ The product's own model credentials, called **Clavis's key** wherever a member r
 _Avoid_: system key, default key
 
 **Daily spend limit**:
-A limit in dollars on what Clavis's key spends over a rolling 24 hours, priced from the token usage already stored on revisions and answers: the **public-wiki cap** ($5 a day of public-wiki Generations for the whole Platform), the **private-wiki budget** ($5 a day of an Organization's private Generations on Clavis's key) and the **question budget** ($1 a day of an Organization's answers on Clavis's key, public or private). A limit refuses new work only; running work finishes.
+A limit in dollars on what Clavis's key spends over a rolling 24 hours, priced from the token usage already stored on revisions and answers: the **public-wiki cap** ($5 a day of public-wiki Generations members started, for the whole Platform), the **scheduler's public-wiki cap** (another $5 a day, of the Platform's scheduled public-wiki Generations), the **private-wiki budget** ($5 a day of an Organization's private Generations on Clavis's key) and the **question budget** ($1 a day of an Organization's answers on Clavis's key, public or private). A limit refuses new work only; running work finishes.
 _Avoid_: credits, balance (nothing carries over), rate limit
 
 **Guardrail**:

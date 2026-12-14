@@ -6,6 +6,8 @@ import {
   PUBLIC_WIKI_PAGE_MAX,
   PUBLIC_WIKI_QUERY_MAX_LENGTH,
   parseWikiFileName,
+  REFRESH_INTERVAL_HOURS_MAX,
+  refreshScheduleInput,
   type RepoAdded,
   type WikiFile,
 } from "@clavis/shared";
@@ -42,6 +44,7 @@ import { addRepoToWorkspace } from "../repos/add-repo.js";
 import { findWorkspaceRepo, isInWorkspace } from "../repos/list.js";
 import { getGenerationStatus, listWorkspace } from "../repos/status.js";
 import { refreshRepo } from "../repos/refresh.js";
+import { setRefreshSchedule } from "../repos/schedule.js";
 import type { GenerationStarter, GenerationStopper } from "../temporal/client.js";
 import { listPublicWikis } from "../wiki/public-listing.js";
 import {
@@ -194,6 +197,22 @@ const GENERATION_UNAVAILABLE = {
 const LLM_CONFIG_UNAVAILABLE = {
   error: "llm_config_unavailable",
   message: "LLM Configurations cannot be read or changed on this server.",
+} as const;
+
+/** Why a change to a refresh schedule was refused, by error code. */
+const SCHEDULE_REFUSAL = {
+  forbidden_role: {
+    error: "forbidden_role",
+    message: "Only an admin of this Organization can change a repository's automatic refresh.",
+  },
+  invalid_refresh_schedule: {
+    error: "invalid_refresh_schedule",
+    message: `intervalHours is a whole number of hours from 1 to ${REFRESH_INTERVAL_HOURS_MAX}, or null to turn automatic refresh off.`,
+  },
+  public_repository: {
+    error: "public_repository",
+    message: "Clavis checks a public repository for new commits itself, every 7 days.",
+  },
 } as const;
 
 const FORBIDDEN_ROLE = {
@@ -468,6 +487,32 @@ export function createApp(deps: AppDeps) {
         return c.json({ error: "not_in_workspace", message }, 404);
       }
       return c.json(await getGenerationStatus(db, target));
+    });
+
+    // A private repository's refresh schedule, an admin's to set, change, turn
+    // off (null) or resume. A public repository's is Clavis's own.
+    app.put("/api/orgs/:orgId/repos/:repoId/refresh-schedule", async (c) => {
+      const orgId = c.get("orgId");
+      const userId = c.get("userId");
+      if (!canManageOrg(await getMemberRole(db, userId, orgId))) {
+        return c.json(SCHEDULE_REFUSAL.forbidden_role, 403);
+      }
+      const input = refreshScheduleInput.safeParse(await c.req.json().catch(() => null));
+      if (!input.success) return c.json(SCHEDULE_REFUSAL.invalid_refresh_schedule, 400);
+
+      const result = await setRefreshSchedule(
+        db,
+        { orgId, repoId: c.req.param("repoId"), userId },
+        input.data.intervalHours,
+      );
+      if (!result.ok) {
+        if (result.reason === "public_repository") {
+          return c.json(SCHEDULE_REFUSAL.public_repository, 409);
+        }
+        const { message } = REFRESH_FAILURE.not_in_workspace;
+        return c.json({ error: "not_in_workspace", message }, 404);
+      }
+      return c.json(result.schedule);
     });
 
     // Wiki reads. getServingRevision alone decides what is served; these

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { BrokenHint, RepoBadges, RepoLinks } from "@/components/dashboard/repo-summary";
+import { RefreshScheduleSettings } from "@/components/dashboard/refresh-schedule";
 import { RepoStatus } from "@/components/dashboard/repo-status";
 import { WikiScope } from "@/components/wiki/wiki-scope";
 import { apiGet } from "@/lib/api/server";
@@ -44,8 +45,8 @@ function TableOfContents({ wiki, orgId }: { wiki: WikiView; orgId: string }) {
 /**
  * One repository of the Workspace, named in the address by its "owner/name": which wiki a
  * member reads and of which commit, with the public address of a public one, then its
- * Generation status (polled while a run is going) and Refresh, then the table of contents of
- * the wiki it serves. A name the Workspace does not hold is not found; one spelt in another case
+ * Generation status (polled while a run is going) and Refresh, then its automatic refresh (an
+ * admin sets a private repository's), then the table of contents of the wiki it serves. A name the Workspace does not hold is not found; one spelt in another case
  * moves to the stored spelling.
  */
 export default async function RepositoryPage({ params }: PageProps<"/repos/[owner]/[repo]">) {
@@ -103,6 +104,19 @@ export default async function RepositoryPage({ params }: PageProps<"/repos/[owne
           fullName={repo.fullName}
           initial={repo.generation}
           publishedAt={served?.publishedAt ?? null}
+        />
+      </section>
+
+      <section aria-labelledby="automatic-refresh" className="flex flex-col gap-3">
+        <h2 id="automatic-refresh" className="text-lg font-semibold">
+          Automatic refresh
+        </h2>
+        <RefreshScheduleSettings
+          orgId={organization.id}
+          repoId={repo.repoId}
+          fullName={repo.fullName}
+          initial={repo.refreshSchedule}
+          canManage={organization.role === "admin"}
         />
       </section>
 

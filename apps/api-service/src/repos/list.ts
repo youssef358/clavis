@@ -1,4 +1,4 @@
-import type { WorkspaceRepoName } from "@clavis/shared";
+import type { RefreshSchedule, WorkspaceRepoName } from "@clavis/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { withOrgContext, type Db } from "../db/client.js";
 import { repos, workspaceRepos } from "../db/schema.js";
@@ -11,6 +11,47 @@ export interface WorkspaceRepo {
   visibility: "public" | "private";
   defaultBranch: string;
   status: "active" | "broken";
+  refreshSchedule: RefreshSchedule;
+}
+
+/** The columns a repository's refresh schedule is read from: its own, and the entry's. */
+export const scheduleColumns = {
+  visibility: repos.visibility,
+  publicDueAt: repos.refreshDueAt,
+  publicCheckedAt: repos.lastCheckedAt,
+  intervalHours: workspaceRepos.refreshIntervalHours,
+  privateDueAt: workspaceRepos.refreshDueAt,
+  privateCheckedAt: workspaceRepos.lastCheckedAt,
+  pausedReason: workspaceRepos.refreshPausedReason,
+  entryStatus: workspaceRepos.status,
+};
+
+type ScheduleRow = {
+  [K in keyof typeof scheduleColumns]: (typeof scheduleColumns)[K]["_"]["data"] | null;
+};
+
+/**
+ * A repository's refresh schedule as a member sees it: a public repository's
+ * is the Platform's, the same in every Workspace; a private one's is this
+ * Organization's, with no next check while its entry is broken: none runs
+ * until a member's Refresh mends it.
+ */
+export function scheduleOf(row: ScheduleRow): RefreshSchedule {
+  const iso = (date: Date | null) => date?.toISOString() ?? null;
+  if (row.visibility === "public") {
+    return {
+      kind: "public",
+      nextDueAt: iso(row.publicDueAt),
+      lastCheckedAt: iso(row.publicCheckedAt),
+    };
+  }
+  return {
+    kind: "private",
+    intervalHours: row.intervalHours,
+    nextDueAt: row.entryStatus === "active" ? iso(row.privateDueAt) : null,
+    lastCheckedAt: iso(row.privateCheckedAt),
+    pausedReason: row.pausedReason,
+  };
 }
 
 /**
@@ -19,18 +60,26 @@ export interface WorkspaceRepo {
  * entries out; `repos` is global and only joined in for its metadata.
  */
 export async function listWorkspaceRepos(db: Db, orgId: string): Promise<WorkspaceRepo[]> {
-  return withOrgContext(db, orgId, (tx) =>
+  const rows = await withOrgContext(db, orgId, (tx) =>
     tx
       .select({
         repoId: workspaceRepos.repoId,
         fullName: repos.fullName,
-        visibility: repos.visibility,
         defaultBranch: repos.defaultBranch,
         status: workspaceRepos.status,
+        ...scheduleColumns,
       })
       .from(workspaceRepos)
       .innerJoin(repos, eq(repos.id, workspaceRepos.repoId)),
   );
+  return rows.map((row) => ({
+    repoId: row.repoId,
+    fullName: row.fullName,
+    visibility: row.visibility,
+    defaultBranch: row.defaultBranch,
+    status: row.status,
+    refreshSchedule: scheduleOf(row),
+  }));
 }
 
 /**

@@ -7,7 +7,7 @@ import {
   WorkflowNotFoundError,
 } from "@temporalio/client";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
-import type { GenerateWikiInput } from "../src/generation/job.js";
+import type { MemberGenerationInput } from "../src/generation/job.js";
 import { createGenerationStarter, createGenerationStopper } from "../src/temporal/client.js";
 
 // No worker polls the queue in this file, so a started run stays Running:
@@ -23,7 +23,7 @@ afterAll(async () => {
   await env?.teardown();
 }, 120_000);
 
-function input(repoId: string): GenerateWikiInput {
+function input(repoId: string): MemberGenerationInput {
   return { orgId: "org_starter", repoId, trigger: "add", userId: "user_starter" };
 }
 

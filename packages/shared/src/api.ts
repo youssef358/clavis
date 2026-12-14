@@ -1,8 +1,9 @@
 import { z } from "zod";
 import {
-  NOTIFICATION_TYPES,
+  GENERATION_NOTIFICATION_TYPES,
   generationFailure,
   generationNotificationPayload,
+  schedulePausedPayload,
 } from "./notifications.js";
 import { WIKI_SLUG, WIKI_SLUG_MAX_LENGTH, citation } from "./wiki.js";
 
@@ -14,7 +15,7 @@ import { WIKI_SLUG, WIKI_SLUG_MAX_LENGTH, citation } from "./wiki.js";
 
 const id = z.string().min(1);
 const timestamp = z.iso.datetime();
-const runTrigger = z.enum(["add", "refresh"]);
+const runTrigger = z.enum(["add", "refresh", "scheduled"]);
 const visibility = z.enum(["public", "private"]);
 const wikiSlug = z.string().max(WIKI_SLUG_MAX_LENGTH).regex(WIKI_SLUG);
 
@@ -119,6 +120,36 @@ export const wikiSummary = z.strictObject({
   scope: z.enum(["public", "org"]),
 });
 
+/** The longest interval an Organization may set for a private schedule: 90 days, in hours. */
+export const REFRESH_INTERVAL_HOURS_MAX = 2160;
+
+/** How often a private schedule checks its repository, or null for no schedule. */
+const refreshIntervalHours = z.int().min(1).max(REFRESH_INTERVAL_HOURS_MAX).nullable();
+
+/** The body of PUT /api/orgs/:orgId/repos/:repoId/refresh-schedule. */
+export const refreshScheduleInput = z.strictObject({ intervalHours: refreshIntervalHours });
+
+/**
+ * How a repository's wiki is refreshed without anyone asking. A public repository's is
+ * Clavis's own, every 7 days, the same for every Organization. A private one's is the
+ * Organization's: off (no interval), or every `intervalHours`, until it pauses for a reason an
+ * admin reads and clears by resuming it.
+ */
+export const refreshSchedule = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("public"),
+    nextDueAt: timestamp.nullable(),
+    lastCheckedAt: timestamp.nullable(),
+  }),
+  z.strictObject({
+    kind: z.literal("private"),
+    intervalHours: refreshIntervalHours,
+    nextDueAt: timestamp.nullable(),
+    lastCheckedAt: timestamp.nullable(),
+    pausedReason: z.string().min(1).nullable(),
+  }),
+]);
+
 /** One repository of a Workspace, with what is served and how its Generation is going. */
 export const workspaceRepo = z.strictObject({
   repoId: id,
@@ -128,6 +159,7 @@ export const workspaceRepo = z.strictObject({
   status: z.enum(["active", "broken"]),
   wiki: wikiSummary.nullable(),
   generation: generationStatus,
+  refreshSchedule,
 });
 
 export const workspaceRepoList = z.strictObject({ repos: z.array(workspaceRepo) });
@@ -214,14 +246,14 @@ export const publicWikiList = z.strictObject({
 });
 
 /**
- * A notification as the inbox lists it. The payload is read through the
- * schema notify() writes with, and the type must agree with the outcome, as
- * notify() checks before it writes.
+ * A notification about a Generation as the inbox lists it. The payload is read
+ * through the schema notify() writes with, and the type must agree with the
+ * outcome, as notify() checks before it writes.
  */
-export const notificationView = z
+export const generationNotificationView = z
   .strictObject({
     id,
-    type: z.enum(NOTIFICATION_TYPES),
+    type: z.enum(GENERATION_NOTIFICATION_TYPES),
     payload: generationNotificationPayload,
     readAt: timestamp.nullable(),
     createdAt: timestamp,
@@ -236,6 +268,21 @@ export const notificationView = z
       });
     }
   });
+
+/** A paused private schedule as the inbox lists it. */
+export const schedulePausedNotificationView = z.strictObject({
+  id,
+  type: z.literal("refresh.schedule_paused"),
+  payload: schedulePausedPayload,
+  readAt: timestamp.nullable(),
+  createdAt: timestamp,
+});
+
+/** A notification as the inbox lists it, of any type; `type` says which payload it carries. */
+export const notificationView = z.union([
+  generationNotificationView,
+  schedulePausedNotificationView,
+]);
 
 export const notificationList = z.strictObject({
   notifications: z.array(notificationView),
@@ -272,6 +319,8 @@ export type RunFailure = z.infer<typeof runFailure>;
 export type GenerationStatus = z.infer<typeof generationStatus>;
 export type WikiSummary = z.infer<typeof wikiSummary>;
 export type WorkspaceRepo = z.infer<typeof workspaceRepo>;
+export type RefreshSchedule = z.infer<typeof refreshSchedule>;
+export type RefreshScheduleInput = z.infer<typeof refreshScheduleInput>;
 export type WorkspaceRepoList = z.infer<typeof workspaceRepoList>;
 export type WorkspaceRepoName = z.infer<typeof workspaceRepoName>;
 export type RepoAdded = z.infer<typeof repoAdded>;
@@ -283,6 +332,7 @@ export type WikiPageResponse = z.infer<typeof wikiPageResponse>;
 export type PublicWikiEntry = z.infer<typeof publicWikiEntry>;
 export type PublicWikiList = z.infer<typeof publicWikiList>;
 export type NotificationView = z.infer<typeof notificationView>;
+export type GenerationNotificationView = z.infer<typeof generationNotificationView>;
 export type NotificationList = z.infer<typeof notificationList>;
 export type LlmConfigView = z.infer<typeof llmConfigView>;
 export type LlmConfigInput = z.infer<typeof llmConfigInput>;
